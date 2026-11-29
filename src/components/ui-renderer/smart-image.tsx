@@ -87,6 +87,8 @@ interface SmartImageProps {
   showBookmark?: boolean;
   quietActions?: boolean;
   eager?: boolean;
+  /** Offset into fallback query candidates so multiple images with the same imageQuery never show duplicates. */
+  candidateOffset?: number;
   onDisplayStatus?: (status: ImageDisplayStatus) => void;
   onDimensions?: (dims: { width: number; height: number }) => void;
   className?: string;
@@ -108,6 +110,7 @@ function ImageAttempt({
   showBookmark = true,
   quietActions = false,
   eager = false,
+  candidateOffset = 0,
   onDisplayStatus,
   onDimensions,
   className = "",
@@ -149,7 +152,11 @@ function ImageAttempt({
       if (!active) return;
       const distinct = new Map<string, CandidateImage>();
       if (imageUrl) distinct.set(imageUrl, { url: imageUrl });
-      for (const item of fetched) {
+      const rotated =
+        fetched.length > 1 && candidateOffset > 0
+          ? [...fetched.slice(candidateOffset % fetched.length), ...fetched.slice(0, candidateOffset % fetched.length)]
+          : fetched;
+      for (const item of rotated) {
         if (!distinct.has(item.url)) distinct.set(item.url, item);
       }
       setCandidates([...distinct.values()]);
@@ -158,7 +165,7 @@ function ImageAttempt({
     return () => {
       active = false;
     };
-  }, [imageUrl, imageQuery]);
+  }, [imageUrl, imageQuery, candidateOffset]);
 
   const idx = attempt.index;
   const current = candidates[idx];

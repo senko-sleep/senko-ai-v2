@@ -294,15 +294,29 @@ export function hasChatLayoutImages(segments: ChatLayoutSegment[]): boolean {
   return segments.some((s) => s.kind === "layout" && hasImage(s.node));
 }
 
+export function countChatLayoutImages(segments: ChatLayoutSegment[]): number {
+  let total = 0;
+  const visit = (node: ChatLayoutNode) => {
+    if (node.type === "image") total++;
+    node.children?.forEach(visit);
+  };
+  for (const seg of segments) {
+    if (seg.kind === "layout") visit(seg.node);
+  }
+  return total;
+}
+
 /**
- * Build a clean Pinterest-ready fallback chat-layout block when a model fails to emit valid JSON,
- * replacing any broken chat-layout fence in-place while preserving surrounding prose.
+ * Build a clean Pinterest-ready fallback chat-layout block when a model fails to emit valid JSON
+ * or under-delivers on an explicit requested count, replacing any broken chat-layout fence in-place.
  */
 export function buildFallbackImageLayout(
   imageQuery: string,
-  images: { alt?: string }[] = []
+  images: { alt?: string }[] = [],
+  desiredCount = 4
 ): ChatLayoutNode {
-  const count = Math.min(Math.max(images.length, 4), 4);
+  const target = Math.min(Math.max(1, Math.round(desiredCount)), 40);
+  const count = images.length ? Math.min(images.length, target) : Math.min(target, 12);
   const children: ChatLayoutNode[] = Array.from({ length: count }, (_, idx) => {
     const alt = images[idx]?.alt?.trim();
     return {
@@ -315,7 +329,7 @@ export function buildFallbackImageLayout(
   });
   return {
     type: "grid",
-    columns: 2,
+    columns: count >= 9 ? 3 : 2,
     gap: 10,
     children,
   };

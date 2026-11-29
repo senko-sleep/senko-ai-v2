@@ -3,6 +3,7 @@
 // (Danbooru/Safebooru, Rule34, Gelbooru, e621), and deep gallery pages in parallel,
 // returning ~255 deduplicated images per page with engine attribution.
 import { safeParams, type SafeSearch } from "@/lib/content-policy";
+import { selectUniqueRelevantImages, type ImageSelectionOptions } from "@/lib/image-selection";
 import { cseAvailable, cseConfigured, cseImageSearch } from "./google-cse";
 import { browserImagesEnabled, googleImagesViaBrowser } from "./google-browser-images";
 
@@ -58,9 +59,9 @@ export function isValidImageUrl(src: string): boolean {
   return true;
 }
 
-/** SFW-only reaction-GIF, meme, video-thumb, and stock hosts that pollute explicit adult queries. */
+/** SFW-only reaction-GIF, meme, video-thumb, clipart, Pinterest, and stock hosts that pollute explicit adult queries. */
 const SFW_ONLY_HOSTS_FOR_ADULT =
-  /(?:\/\/|\.)(?:tenor\.com|giphy\.com|gifer\.com|makeagif\.com|imgflip\.com|memegenerator\.net|ytimg\.com|youtube\.com|shutterstock\.com|istockphoto\.com|gettyimages\.com|alamy\.com|dreamstime\.com|123rf\.com|wikimedia\.org|wikipedia\.org)(?:$|[/?#])/i;
+  /(?:\/\/|\.)(?:tenor\.com|giphy\.com|gifer\.com|makeagif\.com|imgflip\.com|memegenerator\.net|ytimg\.com|youtube\.com|pinimg\.com|pinterest\.com|redbubble\.com|etsy\.com|teepublic\.com|vecteezy\.com|freepik\.com|pngtree\.com|depositphotos\.com|cleanpng\.com|kindpng\.com|kissclipart\.com|clipartmax\.com|pinclipart\.com|stock\.adobe\.com|canstockphoto\.com|vectorstock\.com|shutterstock\.com|istockphoto\.com|gettyimages\.com|alamy\.com|dreamstime\.com|123rf\.com|wikimedia\.org|wikipedia\.org)(?:$|[/?#])/i;
 
 function isSfwOnlyForAdult(img: ScrapedImage): boolean {
   return SFW_ONLY_HOSTS_FOR_ADULT.test(img.url) || (Boolean(img.source) && SFW_ONLY_HOSTS_FOR_ADULT.test(img.source));
@@ -816,6 +817,7 @@ export async function searchMultiEngineImages(
   signal?: AbortSignal,
   /** The user's SafeSearch setting (default "off", as in the app's settings). */
   safe: SafeSearch = "off",
+  selection?: Pick<ImageSelectionOptions, "seed" | "excludeUrls" | "maxPerHost">,
 ): Promise<{
   images: ScrapedImage[];
   query: string;
@@ -907,17 +909,24 @@ export async function searchMultiEngineImages(
     addImage(images, seen, { url: item.url, alt: item.alt || query, source: item.source || "", engine: item.engine || "web" });
   }
 
+  const selected = selectUniqueRelevantImages(query, images, {
+    seed: selection?.seed,
+    limit,
+    excludeUrls: selection?.excludeUrls,
+    maxPerHost: selection?.maxPerHost,
+  });
+
   const stats: Record<string, number> = {};
-  for (const img of images) {
+  for (const img of selected) {
     const eng = img.engine || "web";
     stats[eng] = (stats[eng] || 0) + 1;
   }
 
   return {
-    images,
+    images: selected,
     query,
     page,
-    hasMore: images.length >= 15,
+    hasMore: selected.length >= 15,
     stats,
   };
 }
@@ -1027,11 +1036,58 @@ function cleanExtractedSubject(input: string): string {
       ""
     )
     .replace(
-      /\b(?:some\s+|any\s+|a\s+lot\s+of\s+|all\s+the\s+|the\s+best\s+|cool\s+|cute\s+|good\s+|more\s+)*(?:images?|pics?|pictures?|photos?|photographs?|wallpapers?|gallery|galleries|in\s+a\s+carousel|from\s+all\s+browsers)\b/gi,
+      /\b(?:about|around|like|maybe|at\s+least|up\s+to)?\s*\d{1,3}\s+(?:of\s+(?:them|em|those)|more\s+(?:of\s+(?:them|em|those))?)\b/gi,
+      ""
+    )
+    .replace(/\bnot\s+just\s+\d{1,3}\b/gi, "")
+    .replace(
+      /\b(?:some\s+|any\s+|a\s+lot\s+of\s+|all\s+the\s+|the\s+best\s+|cool\s+|cute\s+|good\s+|more\s+)*(?:\d{1,3}\s+)?(?:images?|pics?|pictures?|photos?|photographs?|wallpapers?|gallery|galleries|in\s+a\s+carousel|from\s+all\s+browsers)\b/gi,
       ""
     )
     .replace(/^\s*(?:of|for|from|about|with)\s+/i, "")
     .replace(/[?!.,;]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/**
+ * Extract an explicit requested image count from a user message, e.g.
+ * "about 20 of em", "hm 20 of them not just 4", "show me 15 gifs".
+ * Ignores non-count numbers like "rule 34", "18+", "4k", "3d", and "not just 4".
+ */
+export function extractRequestedImageCount(userMessage: string): number | undefined {
+  const cleaned = userMessage
+    .replace(/\b(?:rule\s*34|r34|r-?18|18\+|4k|8k|2d|3d)\b/gi, " ")
+    .replace(/\b(?:not\s+just|instead\s+of|rather\s+than|more\s+than)\s+\d{1,3}\b/gi, " ");
+  const patterns = [
+    /\b(?:about|around|like|maybe|at\s+least|up\s+to)?\s*([1-9]\d?)\s+(?:of\s+(?:them|em|those)|images?|pics?|pictures?|photos?|gifs?|wallpapers?|results?|items?)\b/i,
+    /\b(?:show|send|give|get|find|pull|grab|want|need|make)\s+(?:me\s+)?(?:about\s+|around\s+|like\s+)?([1-9]\d?)\b/i,
+    /^\s*(?:hm+\s+|uh+\s+|ok(?:ay)?\s+|please\s+)?(?:about\s+|around\s+|like\s+)?([1-9]\d?)\s*(?:please|pls|more)?\s*[.!?]*$/i,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(cleaned);
+    if (m?.[1]) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n >= 1) return Math.min(40, n);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Detect a follow-up asking for more images or a different count of the previous image search
+ * (e.g. "hm 20 of them not just 4", "more", "next batch", "give me 15 more").
+ */
+export function detectImageFollowUp(userMessage: string, lastImageQuery?: string): string | undefined {
+  const prev = lastImageQuery?.trim();
+  const raw = userMessage.trim();
+  if (!prev || !raw || raw.length > 140) return undefined;
+  const count = extractRequestedImageCount(raw);
+  if (count !== undefined && (/\b(of\s+(?:them|em|those)|more|not\s+just|instead|give|send|show|want|pull|grab|batch|next|another|please|pls)\b/i.test(raw) || raw.split(/\s+/).length <= 5)) {
+    return prev;
+  }
+  if (/^\s*(?:more|next|another\s+batch|next\s+batch|keep\s+going|send\s+more|show\s+more|give\s+me\s+more|more\s+please|more\s+pls|pull\s+more|grab\s+more)\s*[.!?]*$/i.test(raw)) {
+    return prev;
+  }
+  return undefined;
 }

@@ -10,11 +10,11 @@ import { sessions } from "@/lib/agent/sessions";
 import { addMessage, getMessages, maybeTitle, saveImage, toLlmHistory, type MessageMeta, type StoredMessage } from "./chats";
 import { newId } from "./db";
 import { absorbMemories, chatSystemPrompt, stripMemoryTags, takeStatusTag } from "./persona";
-import { ADULT_IMAGE_QUERY, detectCollageRequest, detectImageIntentQuery, extractImagesTag, searchMultiEngineImages, type ScrapedImage } from "./images";
+import { ADULT_IMAGE_QUERY, detectCollageRequest, detectImageFollowUp, detectImageIntentQuery, extractImagesTag, extractRequestedImageCount, searchMultiEngineImages, type ScrapedImage } from "./images";
 import { gatherLiveGroundingNote, gatherEntityGroundingNote, extractEntityQuery } from "./grounding";
 import { sanitizeYouTubeInReply, verifyYouTubeVideo } from "./youtube";
 import { onlyReachableImages, verifyGalleryImages } from "./gallery-images";
-import { buildFallbackImageLayout, hasChatLayoutImages, injectFallbackChatLayout, splitChatLayouts } from "@/lib/chat-layout";
+import { buildFallbackImageLayout, countChatLayoutImages, hasChatLayoutImages, injectFallbackChatLayout, splitChatLayouts } from "@/lib/chat-layout";
 import { lastSubject, resolveSubject } from "./subject-context";
 import { checkAdultImageRequest } from "./adult-guard";
 import { personalityFor, safeSearchFor } from "./persona";
@@ -183,13 +183,43 @@ function traceReply(o: ReplyOptions) {
   };
 }
 
-async function scrapeForChat(query: string, signal?: AbortSignal, safe: Awaited<ReturnType<typeof safeSearchFor>> = "off"): Promise<ScrapedImage[]> {
+async function scrapeForChat(
+  query: string,
+  signal?: AbortSignal,
+  safe: Awaited<ReturnType<typeof safeSearchFor>> = "off",
+  selection?: { seed?: number | string; excludeUrls?: Iterable<string>; minDesired?: number }
+): Promise<ScrapedImage[]> {
   if (process.env.SENKO_DISABLE_IMAGE_SCRAPE === "1") return [];
   try {
     const deadline = AbortSignal.timeout(12_000);
-    const found = (await searchMultiEngineImages(query, 1, STORED_IMAGES, signal ? AbortSignal.any([signal, deadline]) : deadline, safe)).images;
+    const sig = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const found = (await searchMultiEngineImages(query, 1, STORED_IMAGES, sig, safe, selection)).images;
     // Only links that really serve a picture (HTTP 200 + image) reach the chat.
-    return await onlyReachableImages(found, signal, { budgetMs: 6_000 });
+    let reachable = await onlyReachableImages(found, signal, { budgetMs: 6_000 });
+    // If the user explicitly asked for a larger set (e.g. 20) and page 1 came up short,
+    // top up from page 2 while excluding everything already seen.
+    const minDesired = selection?.minDesired ?? 0;
+    if (minDesired > reachable.length && !signal?.aborted) {
+      const seenUrls = new Set<string>([
+        ...(selection?.excludeUrls ?? []),
+        ...reachable.map((img) => img.url),
+      ]);
+      const p2Deadline = AbortSignal.timeout(8_000);
+      const p2Sig = signal ? AbortSignal.any([signal, p2Deadline]) : p2Deadline;
+      const more = (await searchMultiEngineImages(query, 2, STORED_IMAGES, p2Sig, safe, {
+        seed: selection?.seed !== undefined ? `${selection.seed}:p2` : undefined,
+        excludeUrls: seenUrls,
+      })).images;
+      const moreReachable = await onlyReachableImages(more, signal, { budgetMs: 4_500 });
+      const dedup = new Set(reachable.map((img) => img.url));
+      for (const img of moreReachable) {
+        if (!dedup.has(img.url)) {
+          dedup.add(img.url);
+          reachable.push(img);
+        }
+      }
+    }
+    return reachable;
   } catch {
     return [];
   }
@@ -206,6 +236,10 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
   // Earlier turns tell us who "her" / "him" / "them" refers to in follow-ups.
   const storedHistory = await getMessages(o.chatId);
   const subject = lastSubject(storedHistory.slice(0, -1));
+  const lastImageQuery = [...storedHistory.slice(0, -1)].reverse().find((m) => m.meta?.imageQuery)?.meta?.imageQuery;
+  // Unique per-reply seed + exclude images already shown in this chat so every reply feels fresh.
+  const priorImageUrls = storedHistory.flatMap((m) => m.meta?.scrapedImages?.map((img) => img.url) ?? []);
+  const imageSelection = { seed: assistantMessageId, excludeUrls: priorImageUrls };
 
   // "send me a voice message" / "say that out loud": the reply is spoken in Senko's voice.
   const lastReply = [...storedHistory.slice(0, -1)].reverse().find((m) => m.role === "assistant" && m.content.trim() && !m.meta?.error);
@@ -231,7 +265,7 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
 
   // "search X" / "top 20 sites for X" / "fnf hentai": a real web search, shown as a results card.
   // "send me a manga of X": the in-chat reader (pick a site, pick from its top 20, read every page).
-  if (!o.imageIds?.length && !o.simulateFail?.length && !voiceAsk && !detectImageIntentQuery(o.content)) {
+  if (!o.imageIds?.length && !o.simulateFail?.length && !voiceAsk && !detectImageIntentQuery(o.content) && !detectImageFollowUp(o.content, lastImageQuery)) {
     const safe = await safeSearchFor(o.ownerId).catch(() => "off" as const);
     const fail = (what: string) => (e: unknown) => ({
       content: `I couldn't ${what} (${e instanceof Error ? e.message : String(e)}). Try again?`,
@@ -298,7 +332,7 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
       }
     }
     o.onMiniAgentStep?.({ id: 1, label: `Finding images of ${collage.query}`, status: "running" });
-    const images = await scrapeForChat(collage.searchQuery, o.signal, safe);
+    const images = await scrapeForChat(collage.searchQuery, o.signal, safe, imageSelection);
     const items: { title: string; imageUrl: string; sourceUrl?: string; width: number; height: number }[] = [];
     const verifyDeadline = AbortSignal.timeout(16_000);
     const signal = o.signal ? AbortSignal.any([o.signal, verifyDeadline]) : verifyDeadline;
@@ -353,14 +387,17 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
   // Location questions get a map card without the user having to ask for "a ui".
   const placesAsk = !codeJob && !voiceAsk && wantsPlaces(o.content);
 
-  // Image requests ("show me pics of X") scrape every engine in parallel with the reply.
-  const askedImages = o.imageIds?.length || composedUI || codeJob || voiceAsk ? undefined : detectImageIntentQuery(o.content);
+  // Image requests ("show me pics of X") and follow-ups ("20 of them not just 4", "more") scrape every engine in parallel with the reply.
+  const askedImages = o.imageIds?.length || composedUI || codeJob || voiceAsk
+    ? undefined
+    : detectImageIntentQuery(o.content) || detectImageFollowUp(o.content, lastImageQuery);
+  const requestedImageCount = askedImages ? extractRequestedImageCount(o.content) : undefined;
   // Same rules as collages: adult images follow SafeSearch and never show minors or real people.
   const imageSafe = askedImages ? await safeSearchFor(o.ownerId).catch(() => "off" as const) : "off";
   let imageQuery = askedImages ? resolveSubject(askedImages, subject).query : undefined;
   let imageBlocked = "";
-  if (imageQuery && ADULT_IMAGE_QUERY.test(o.content)) {
-    const adultWord = ADULT_IMAGE_QUERY.exec(o.content)![1];
+  if (imageQuery && (ADULT_IMAGE_QUERY.test(o.content) || ADULT_IMAGE_QUERY.test(imageQuery))) {
+    const adultWord = (ADULT_IMAGE_QUERY.exec(o.content) || ADULT_IMAGE_QUERY.exec(imageQuery))![1];
     if (imageSafe !== "off") imageBlocked = `SafeSearch is set to ${imageSafe}; adult images are filtered. It can be turned off in Settings.`;
     else {
       const check = await checkAdultImageRequest(`${adultWord} ${imageQuery}`, (name) => buildEntityDossier(name, o.signal));
@@ -370,7 +407,7 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
   }
   let imagesJob: Promise<ScrapedImage[]> | null = null;
   if (imageQuery) {
-    imagesJob = scrapeForChat(imageQuery, o.signal, imageSafe).then((images) => {
+    imagesJob = scrapeForChat(imageQuery, o.signal, imageSafe, { ...imageSelection, minDesired: requestedImageCount }).then((images) => {
       if (images.length) o.onImages?.({ query: imageQuery, images: images.slice(0, STORED_IMAGES) });
       return images;
     });
@@ -397,9 +434,12 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
       pageNote = [pageNote, `IMAGE REQUEST NOT FULFILLED: ${imageBlocked} Tell the user this in one short sentence, without lecturing, and offer something close that is fine.`].filter(Boolean).join("\n\n");
     }
     if (imageQuery) {
+      const countGuidance = requestedImageCount
+        ? `The user explicitly requested ${requestedImageCount} images. Emit ALL ${requestedImageCount} image nodes using zero-based indexes 0 through ${requestedImageCount - 1} in a responsive multi-column grid (columns: ${requestedImageCount >= 9 ? 3 : 2}, gap: 10, aspect: "natural"). Do NOT cap at 4, do NOT claim the fetcher caps at 4, and do NOT tell the user to ask for another batch.`
+        : `The fetcher returns a large pool (not capped at 4): use available image indexes 0 through 11 (or up to 24 when the user wants a larger set). Never claim the fetcher caps at 4.`;
       pageNote = [
         pageNote,
-        `IMAGE RESULTS: the app is fetching images using this broad request: "${imageQuery}". This is an image request, not a web-results request: do not produce search-result lists, source cards, or action tags. Interpret the user's complete request and fulfill each part. Design a responsive chat-layout around the subject and requested content; decide its structure, hierarchy, grouping, image count, proportions, captions, and prose yourself for this turn. Use available image indexes 0 through 3 where they fit. For any imageQuery fallback, extract a concise subject-only query from the user's request; omit instructions such as layout or explanation. If the user asks who or what the subject is, include a clear, accurate explanation alongside relevant images. Do not use a fixed template or thumbnail strip. Use supported chat-layout types and properties; don't invent image URLs or add an [[images: ...]] tag.`,
+        `IMAGE RESULTS: the app is fetching images using this broad request: "${imageQuery}". This is an image request, not a web-results request: do not produce search-result lists, source cards, or action tags. Interpret the user's complete request and fulfill each part. Design a responsive chat-layout around the subject and requested content; decide its structure, hierarchy, grouping, proportions, captions, and prose yourself for this turn. ${countGuidance} For any imageQuery fallback, extract a concise subject-only query from the user's request; omit instructions such as layout or explanation. If the user asks who or what the subject is, include a clear, accurate explanation alongside relevant images. Do not use a fixed template or thumbnail strip. Use supported chat-layout types and properties; don't invent image URLs or add an [[images: ...]] tag.`,
       ]
         .filter(Boolean)
         .join("\n\n");
@@ -550,10 +590,27 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
         o.onMiniAgentStep?.({ id: WRITE_STEP + 1, label: "Designed the image layout", status: "done" });
       } else {
         const fetched = imagesJob ? await imagesJob.catch(() => []) : [];
-        const fallbackNode = buildFallbackImageLayout(imageQuery, fetched);
+        const fallbackNode = buildFallbackImageLayout(imageQuery, fetched, requestedImageCount ?? 4);
         text = injectFallbackChatLayout(text, fallbackNode);
         o.onPreview?.(text);
         o.onMiniAgentStep?.({ id: WRITE_STEP + 1, label: "Designed the image layout", status: "done", detail: "Arranged fetched images automatically" });
+      }
+    }
+    // If the user explicitly asked for N images (e.g. "20 of them") and the model still under-delivered,
+    // replace the short layout with a full responsive grid using the actual fetched results.
+    if (imageQuery && requestedImageCount && requestedImageCount > 4) {
+      const emitted = countChatLayoutImages(splitChatLayouts(text));
+      const fetched = imagesJob ? await imagesJob.catch(() => []) : [];
+      const achievable = Math.min(requestedImageCount, fetched.length);
+      if (achievable > emitted && emitted < Math.ceil(achievable * 0.7)) {
+        const fullGrid = buildFallbackImageLayout(imageQuery, fetched, achievable);
+        const proseOnly = splitChatLayouts(text)
+          .filter((s): s is { kind: "prose"; text: string } => s.kind === "prose")
+          .map((s) => s.text.trim())
+          .filter(Boolean)
+          .join("\n\n");
+        text = injectFallbackChatLayout(proseOnly, fullGrid);
+        o.onPreview?.(text);
       }
     }
     if (!text.trim()) throw new Error("The AI returned an empty reply. Try again.");
@@ -724,7 +781,7 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
   let finalQuery = imageQuery;
   if (!imagesJob && tagged.query && !o.signal?.aborted) {
     finalQuery = tagged.query;
-    imagesJob = scrapeForChat(tagged.query, o.signal);
+    imagesJob = scrapeForChat(tagged.query, o.signal, "off", imageSelection);
   }
   if (imagesJob && finalQuery) {
     const images = await imagesJob.catch(() => [] as ScrapedImage[]);

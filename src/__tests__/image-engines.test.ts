@@ -1,5 +1,14 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { googleImagesConfigured, isValidImageUrl, searchMultiEngineImages, type ScrapedImage } from "@/lib/server/images";
+import {
+  detectImageFollowUp,
+  detectImageIntentQuery,
+  extractRequestedImageCount,
+  googleImagesConfigured,
+  isValidImageUrl,
+  searchMultiEngineImages,
+  type ScrapedImage,
+} from "@/lib/server/images";
+import { selectUniqueRelevantImages } from "@/lib/image-selection";
 import { relevantImageCandidates } from "@/lib/server/gallery-images";
 import { resetCseQuota } from "@/lib/server/google-cse";
 
@@ -94,6 +103,7 @@ describe("image URL quality and adult-query filtering", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
       items: [
         { link: "https://media1.tenor.com/m/abc/meme.gif", title: "Meme GIF | Tenor", image: { contextLink: "https://tenor.com/search/test" } },
+        { link: "https://i.pinimg.com/474x/34/1d/1e/341d1ee8a2b2598fe844db8ebc82512a.jpg", title: "Scissors Scissoring GIF | Gifs, Tesoura", image: { contextLink: "https://www.pinterest.com/pin/123" } },
         { link: "https://i.ytimg.com/vi/abc/maxresdefault.jpg", title: "YouTube thumb", image: { contextLink: "https://www.youtube.com/watch?v=abc" } },
         { link: "https://external-preview.redd.it/xyz.jpg?blur=40&auto=webp", title: "Blurred", image: { contextLink: "https://www.reddit.com/r/test" } },
         { link: "https://cdn.adult-example.com/real.gif", title: "Real result", image: { contextLink: "https://adult-example.com/1" } },
@@ -102,5 +112,49 @@ describe("image URL quality and adult-query filtering", () => {
 
     const res = await searchMultiEngineImages("scissoring gifs porn", 1, 10, undefined, "off");
     expect(res.images.map((i) => i.url)).toEqual(["https://cdn.adult-example.com/real.gif"]);
+  });
+
+  it("filters out irrelevant results, editorial banners, and tiny thumbnails", () => {
+    const candidates: ScrapedImage[] = [
+      { url: "https://post.greatist.com/wp-content/uploads/137040-scissoring-1200x628-facebook-1200x628.jpg", alt: "Scissoring: Benefits and Tips", source: "https://greatist.com/happiness/scissoring", engine: "bing" },
+      { url: "https://www.thepinknews.com/wp-content/uploads/Untitled-design.jpg?resize=70", alt: "What is scissoring?", source: "https://thepinknews.com/scissoring", engine: "bing" },
+      { url: "https://cdn.donmai.us/original/abc.gif", alt: "2boys, animal_ears, bald", source: "https://danbooru.donmai.us/posts/1", engine: "danbooru" },
+      { url: "https://s2.pictoa.com/media/scissoring-1.gif", alt: "Scissoring GIF #1", source: "https://pictoa.com/albums/scissoring", engine: "bing" },
+      { url: "https://ist7-1.filesor.com/Lesbian-scissoring-04.gif", alt: "Scissor | Pimpandhost", source: "https://pimpandhost.com/s/scissor", engine: "bing" },
+      { url: "https://imagex1.sx.cdn.live/images/22304757.gif?width=620", alt: "Scissoring clip", source: "https://sex.com/pin/scissoring", engine: "bing" },
+    ];
+
+    const out = selectUniqueRelevantImages("scissoring gifs porn", candidates, { seed: "seed-a", limit: 10 });
+    expect(out.map((i) => i.url)).toHaveLength(3);
+    expect(out.every((i) => i.url.endsWith(".gif") || i.url.includes(".gif?"))).toBe(true);
+    expect(out.some((i) => i.url.includes("greatist.com") || i.url.includes("thepinknews.com") || i.url.includes("donmai.us"))).toBe(false);
+  });
+
+  it("produces unique selections for different seeds while staying deterministic for the same seed and excluding prior URLs", () => {
+    const candidates: ScrapedImage[] = Array.from({ length: 12 }, (_, i) => ({
+      url: `https://host${i}.example.com/cyberpunk-city-${i}.jpg`,
+      alt: `Cyberpunk city neon night #${i}`,
+      source: `https://host${i}.example.com/gallery/${i}`,
+      engine: "google",
+    }));
+
+    const a1 = selectUniqueRelevantImages("cyberpunk city", candidates, { seed: "msg-1", limit: 4 }).map((i) => i.url);
+    const a2 = selectUniqueRelevantImages("cyberpunk city", candidates, { seed: "msg-1", limit: 4 }).map((i) => i.url);
+    const b1 = selectUniqueRelevantImages("cyberpunk city", candidates, { seed: "msg-2", limit: 4 }).map((i) => i.url);
+    const noRepeat = selectUniqueRelevantImages("cyberpunk city", candidates, { seed: "msg-3", limit: 4, excludeUrls: a1 }).map((i) => i.url);
+
+    expect(a1).toEqual(a2);
+    expect(a1).not.toEqual(b1);
+    expect(noRepeat.every((u) => !a1.includes(u))).toBe(true);
+  });
+
+  it("extracts requested image counts, strips quantity noise from search queries, and detects follow-ups", () => {
+    expect(detectImageIntentQuery("images of scissoring gifs porn about 20 of em")).toBe("scissoring gifs porn");
+    expect(extractRequestedImageCount("images of scissoring gifs porn about 20 of em")).toBe(20);
+    expect(extractRequestedImageCount("hm 20 of them not just 4")).toBe(20);
+    expect(extractRequestedImageCount("show me fnf rule 34 images")).toBeUndefined();
+    expect(detectImageFollowUp("hm 20 of them not just 4", "scissoring gifs porn")).toBe("scissoring gifs porn");
+    expect(detectImageFollowUp("more please", "scissoring gifs porn")).toBe("scissoring gifs porn");
+    expect(detectImageFollowUp("what is the weather today", "scissoring gifs porn")).toBeUndefined();
   });
 });

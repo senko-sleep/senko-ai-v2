@@ -11,6 +11,7 @@ import {
   type ImageDimensions,
   type ImageGroupItem,
 } from "@/lib/chat-image-layout";
+import { createSeededRng } from "@/lib/image-selection";
 import type { Msg } from "./lib";
 import "./chat-composition.css";
 
@@ -31,8 +32,17 @@ function imageTerms(value: string): string[] {
     .filter((term) => term.length > 2 && !IMAGE_STOP_WORDS.has(term)))];
 }
 
-/** Match layout slots to image-search metadata without requiring model vision. */
-function chooseImages(segments: ChatLayoutSegment[], images: Props["images"]): Map<ChatLayoutNode, number> {
+function imageHost(url?: string): string {
+  if (!url) return "";
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/** Match layout slots to image-search metadata with deterministic per-message seeding and host diversity. */
+function chooseImages(segments: ChatLayoutSegment[], images: Props["images"], messageId: string): Map<ChatLayoutNode, number> {
   const assignments = new Map<ChatLayoutNode, number>();
   if (!images?.length) return assignments;
   const slots: { node: ChatLayoutNode; query: string; original?: number }[] = [];
@@ -42,30 +52,53 @@ function chooseImages(segments: ChatLayoutSegment[], images: Props["images"]): M
   };
   segments.forEach((segment) => { if (segment.kind === "layout") visit(segment.node); });
   slots.sort((a, b) => imageTerms(b.query).length - imageTerms(a.query).length);
+  const rng = createSeededRng(messageId || "senko-chat-layout");
   const used = new Set<number>();
+  const hostCounts = new Map<string, number>();
+
   for (const slot of slots) {
     const terms = imageTerms(slot.query);
-    let bestIndex = -1;
     let bestScore = 0;
+    const scored: { index: number; score: number }[] = [];
+
     for (let i = 0; i < images.length; i++) {
       if (used.has(i)) continue;
       const image = images[i];
       const alt = imageTerms(image.alt || "");
       const source = imageTerms(image.source || "");
+      const urlTerms = imageTerms(image.url || "");
       const altHits = terms.filter((term) => alt.includes(term)).length;
-      const sourceHits = terms.filter((term) => source.includes(term)).length;
-      const score = (terms.length ? altHits / terms.length : 0) + (terms.length ? sourceHits / terms.length * 0.25 : 0);
-      if (score > bestScore) { bestScore = score; bestIndex = i; }
+      const sourceHits = terms.filter((term) => source.includes(term) || urlTerms.includes(term)).length;
+      const rawScore = (terms.length ? altHits / terms.length : 0) + (terms.length ? (sourceHits / terms.length) * 0.25 : 0);
+      const host = imageHost(image.url);
+      const hostPenalty = host ? (hostCounts.get(host) ?? 0) * 0.15 : 0;
+      const score = rawScore - hostPenalty;
+      if (rawScore > 0) {
+        scored.push({ index: i, score });
+        if (score > bestScore) bestScore = score;
+      }
     }
+
+    let picked: number | undefined;
+    if (scored.length) {
+      // Pick deterministically (via messageId seed) among the top-scoring band so repeated queries vary.
+      const topBand = scored.filter((c) => c.score >= bestScore - 0.15);
+      picked = topBand[Math.floor(rng() * topBand.length)]?.index;
+    }
+
     // If metadata cannot distinguish candidates, respect the model's choice;
     // if its index is outside this message's actual result batch, use the first
     // unused result instead of leaving an empty image slot.
-    const originalIsAvailable = slot.original !== undefined && slot.original >= 0 && slot.original < images.length && !used.has(slot.original);
-    const firstAvailable = images.findIndex((_, index) => !used.has(index));
-    const picked = bestIndex >= 0 ? bestIndex : originalIsAvailable ? slot.original : firstAvailable >= 0 ? firstAvailable : undefined;
+    if (picked === undefined) {
+      const originalIsAvailable = slot.original !== undefined && slot.original >= 0 && slot.original < images.length && !used.has(slot.original);
+      const firstAvailable = images.findIndex((_, index) => !used.has(index));
+      picked = originalIsAvailable ? slot.original : firstAvailable >= 0 ? firstAvailable : undefined;
+    }
     if (picked !== undefined && picked >= 0 && picked < images.length && !used.has(picked)) {
       assignments.set(slot.node, picked);
       used.add(picked);
+      const host = imageHost(images[picked]?.url);
+      if (host) hostCounts.set(host, (hostCounts.get(host) ?? 0) + 1);
     }
   }
   return assignments;
@@ -88,7 +121,17 @@ interface PositionedImageItem extends ImageGroupItem {
 }
 
 export function ChatComposition({ segments, images, ...rich }: Props) {
-  const imageAssignments = useMemo(() => chooseImages(segments, images), [segments, images]);
+  const imageAssignments = useMemo(() => chooseImages(segments, images, rich.messageId), [segments, images, rich.messageId]);
+  const slotOrder = useMemo(() => {
+    const map = new Map<ChatLayoutNode, number>();
+    let idx = 0;
+    const visit = (node: ChatLayoutNode) => {
+      if (node.type === "image") map.set(node, idx++);
+      node.children?.forEach(visit);
+    };
+    segments.forEach((segment) => { if (segment.kind === "layout") visit(segment.node); });
+    return map;
+  }, [segments]);
   const [dimsMap, setDimsMap] = useState<Record<string, ImageDimensions>>({});
   const [isCompact, setIsCompact] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -137,6 +180,7 @@ export function ChatComposition({ segments, images, ...rich }: Props) {
             width={node.aspect === "natural" ? dims?.width : undefined}
             height={node.aspect === "natural" ? dims?.height : undefined}
             aspect={node.aspect}
+            candidateOffset={slotOrder.get(node) ?? 0}
             onDimensions={(d) => handleDimensions(path, d)}
             quietActions
           />
