@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { googleImagesConfigured, searchMultiEngineImages, type ScrapedImage } from "@/lib/server/images";
+import { googleImagesConfigured, isValidImageUrl, searchMultiEngineImages, type ScrapedImage } from "@/lib/server/images";
 import { relevantImageCandidates } from "@/lib/server/gallery-images";
 import { resetCseQuota } from "@/lib/server/google-cse";
 
@@ -74,5 +74,33 @@ describe("collage relevance", () => {
   it("longer descriptive searches allow one missing word, ranked after full matches", () => {
     const out = relevantImageCandidates("Eiffel Tower at night", [img("Eiffel Tower in spring"), img("Eiffel Tower lit at night"), img("Paris at night")]);
     expect(out.map((i) => i.alt)).toEqual(["Eiffel Tower lit at night", "Eiffel Tower in spring"]);
+  });
+});
+
+describe("image URL quality and adult-query filtering", () => {
+  it("rejects blurred preview thumbnails and non-image video files", () => {
+    expect(isValidImageUrl("https://external-preview.redd.it/abc.jpg?blur=40&format=pjpg&auto=webp")).toBe(false);
+    expect(isValidImageUrl("https://cdn.donmai.us/original/b1/45/sample.mp4")).toBe(false);
+    expect(isValidImageUrl("https://cdn.donmai.us/original/b1/45/sample.webm?v=1")).toBe(false);
+    expect(isValidImageUrl("https://cdn.donmai.us/original/b1/45/sample.gif")).toBe(true);
+    expect(isValidImageUrl("https://i.redd.it/clean-image.jpg")).toBe(true);
+  });
+
+  it("filters out SFW reaction-GIF/stock hosts on explicit adult queries", async () => {
+    process.env.GOOGLE_CSE_KEY = "test-key";
+    process.env.GOOGLE_CSE_ID = "test-cx";
+    process.env.SENKO_DISABLE_IMAGE_ENGINES = "bing,ddg,wallhaven,booru,gallery,reddit,wikimedia,openverse,proxy";
+    delete process.env.SEARCH_API_URL;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      items: [
+        { link: "https://media1.tenor.com/m/abc/meme.gif", title: "Meme GIF | Tenor", image: { contextLink: "https://tenor.com/search/test" } },
+        { link: "https://i.ytimg.com/vi/abc/maxresdefault.jpg", title: "YouTube thumb", image: { contextLink: "https://www.youtube.com/watch?v=abc" } },
+        { link: "https://external-preview.redd.it/xyz.jpg?blur=40&auto=webp", title: "Blurred", image: { contextLink: "https://www.reddit.com/r/test" } },
+        { link: "https://cdn.adult-example.com/real.gif", title: "Real result", image: { contextLink: "https://adult-example.com/1" } },
+      ],
+    }), { status: 200 })));
+
+    const res = await searchMultiEngineImages("scissoring gifs porn", 1, 10, undefined, "off");
+    expect(res.images.map((i) => i.url)).toEqual(["https://cdn.adult-example.com/real.gif"]);
   });
 });

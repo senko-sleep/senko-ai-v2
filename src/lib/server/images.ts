@@ -47,7 +47,23 @@ export function isValidImageUrl(src: string): boolean {
   if (/gstatic\.com|google\.com\/images|encrypted-tbn|googleusercontent\.com|schema\.org|bing\.com\/th\?id=OIP/i.test(src)) {
     return false;
   }
+  // Reject blurred NSFW preview thumbnails (e.g. external-preview.redd.it/...?blur=40)
+  if (/[?&]blur=\d+/i.test(src)) {
+    return false;
+  }
+  // Reject video/archive files that cannot render in <img> (e.g. booru animated .mp4/.webm)
+  if (/\.(?:mp4|webm|mov|m4v|avi|mkv|zip|swf)(?:$|[?#])/i.test(src)) {
+    return false;
+  }
   return true;
+}
+
+/** SFW-only reaction-GIF, meme, video-thumb, and stock hosts that pollute explicit adult queries. */
+const SFW_ONLY_HOSTS_FOR_ADULT =
+  /(?:\/\/|\.)(?:tenor\.com|giphy\.com|gifer\.com|makeagif\.com|imgflip\.com|memegenerator\.net|ytimg\.com|youtube\.com|shutterstock\.com|istockphoto\.com|gettyimages\.com|alamy\.com|dreamstime\.com|123rf\.com|wikimedia\.org|wikipedia\.org)(?:$|[/?#])/i;
+
+function isSfwOnlyForAdult(img: ScrapedImage): boolean {
+  return SFW_ONLY_HOSTS_FOR_ADULT.test(img.url) || (Boolean(img.source) && SFW_ONLY_HOSTS_FOR_ADULT.test(img.source));
 }
 
 export function normalizeImageUrl(url: string): string {
@@ -110,10 +126,12 @@ async function fetchBingImages(query: string, page: number, safe: SafeSearch = "
     const encoded = encodeURIComponent(query);
     const baseOffset = ((page - 1) % 3) * 210;
     const offsets = Array.from({ length: 8 }, (_, i) => baseOffset + i * 35);
+    const bingHeaders: Record<string, string> =
+      safe === "off" ? { ...HEADERS, Cookie: "SRCHHPGUSR=ADLT=OFF" } : HEADERS;
     const pages = await Promise.allSettled(
       offsets.map((off) =>
         fetch(`https://www.bing.com/images/search?q=${encoded}&form=HDRSC2&first=${1 + off}&${safeParams.bingImages(safe)}`, {
-          headers: HEADERS,
+          headers: bingHeaders,
           signal: AbortSignal.timeout(9000),
         }).then((r) => r.text())
       )
@@ -471,14 +489,15 @@ async function fetchBooruEngines(query: string, page: number): Promise<ScrapedIm
   const late = !!resolved && !/\(/.test(resolved.name) && !isNsfw && !animeHint;
   const mainTag = resolved?.name || words.join("_");
   // Space separates tags; anonymous Danbooru allows at most 2.
-  const allTags = (isGif ? [mainTag, "animated"] : [mainTag]).join(" ");
+  // Use animated_gif instead of animated so boorus return renderable GIFs rather than .mp4/.webm.
+  const allTags = (isGif ? [mainTag, "animated_gif"] : [mainTag]).join(" ");
   const plusTags = allTags;
   const underscoreTag = allTags;
 
   const tasks: Promise<void>[] = [];
 
-  // Safebooru (always safe/anime art friendly)
-  tasks.push(
+  // Safebooru (strictly SFW anime art — skip when the user asked for explicit adult results)
+  if (!isNsfw) tasks.push(
     (async () => {
       try {
         const apiUrl = `https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=80&pid=${page - 1}&tags=${encodeURIComponent(underscoreTag)}`;
@@ -835,8 +854,8 @@ export async function searchMultiEngineImages(
     engine("booru", () => (safe === "strict" ? Promise.resolve([]) : fetchBooruEngines(safe === "off" ? query : query.replace(ADULT_IMAGE_QUERY, ""), page))),
     engine("gallery", () => scrapeGalleryImages(pagedQuery)),
     engine("reddit", () => fetchRedditImages(query, page)),
-    engine("wikimedia", () => fetchWikimediaImages(query, page)),
-    engine("openverse", () => fetchOpenverseImages(query, page)),
+    engine("wikimedia", () => (nsfw ? Promise.resolve([]) : fetchWikimediaImages(query, page))),
+    engine("openverse", () => (nsfw ? Promise.resolve([]) : fetchOpenverseImages(query, page))),
     disabled.has("proxy") ? Promise.resolve([] as ScrapedImage[]) : proxyPromise,
   ];
   const results: ScrapedImage[][] = jobs.map(() => []);
@@ -865,8 +884,9 @@ export async function searchMultiEngineImages(
 
   // Interleave all engine batches so the first ~255 images represent every browser/source
   // Late items (e.g. fan art of a real person) only fill space after every other source.
-  const lateItems = results.flat().filter((r) => r.late);
-  const batches = results.map((b) => b.filter((r) => !r.late)).filter((b) => b.length > 0);
+  const filterAdultNoise = (item: ScrapedImage) => !nsfw || !isSfwOnlyForAdult(item);
+  const lateItems = results.flat().filter((r) => r.late && filterAdultNoise(r));
+  const batches = results.map((b) => b.filter((r) => !r.late && filterAdultNoise(r))).filter((b) => b.length > 0);
 
   const maxLen = batches.length ? Math.max(...batches.map((b) => b.length)) : 0;
   for (let i = 0; i < maxLen && images.length < limit; i++) {

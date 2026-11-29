@@ -1,5 +1,3 @@
-import type { SiteEmbedCard } from "@/lib/embed/types";
-
 export type DiscoveryActionKind = "read" | "watch" | "play" | "listen" | "research" | "browse";
 
 export interface DiscoveryStep {
@@ -73,7 +71,6 @@ export type DiscoveryCard =
       site: DiscoverySiteChoice;
       items: DiscoveryItemChoice[];
       otherSites: DiscoverySiteChoice[];
-      siteEmbed?: SiteEmbedCard;
       elapsedMs?: number;
     }
   | {
@@ -84,7 +81,6 @@ export type DiscoveryCard =
       item: DiscoveryItemChoice;
       alternatives: DiscoveryItemChoice[];
       otherSites: DiscoverySiteChoice[];
-      embed?: SiteEmbedCard;
       inAppMode?: "live" | "preview";
       elapsedMs?: number;
     }
