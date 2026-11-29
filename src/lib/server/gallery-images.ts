@@ -125,14 +125,104 @@ async function verify(candidate: ScrapedImage, signal: AbortSignal): Promise<Ver
   }
 }
 
-function similar(a: VerifiedImage, b: VerifiedImage): boolean {
-  if (Math.abs(Math.log((a.width * b.height) / (b.width * a.height))) > 0.12) return false;
-  let bits = a.fingerprint ^ b.fingerprint;
-  for (let differences = 0; bits; differences++) {
-    if (differences === 4) return false;
+export function hammingDistance(a: bigint, b: bigint): number {
+  let bits = a ^ b;
+  let differences = 0;
+  while (bits) {
+    differences++;
     bits &= bits - BigInt(1);
   }
-  return true;
+  return differences;
+}
+
+function similar(a: VerifiedImage, b: VerifiedImage): boolean {
+  if (Math.abs(Math.log((a.width * b.height) / (b.width * a.height))) > 0.12) return false;
+  return hammingDistance(a.fingerprint, b.fingerprint) < 4;
+}
+
+/**
+ * Compute a 64-bit perceptual dHash fingerprint + dimensions for an image URL.
+ * Rejects tiny icons/avatars (< 160px on either side).
+ */
+async function fingerprintUrl(
+  url: string,
+  signal: AbortSignal
+): Promise<{ width: number; height: number; fingerprint: bigint } | undefined> {
+  try {
+    const input = await download(url, AbortSignal.any([signal, AbortSignal.timeout(3_500)]));
+    signal.throwIfAborted();
+    const sharp = await loadSharp();
+    const meta = await sharp(input, { limitInputPixels: 24_000_000 }).metadata();
+    const width = meta.width ?? 0;
+    const height = meta.pageHeight || meta.height || 0;
+    if (width < 160 || height < 160) return undefined;
+    const pixels = await sharp(input, { limitInputPixels: 24_000_000 })
+      .resize(9, 8, { fit: "fill" })
+      .flatten()
+      .greyscale()
+      .raw()
+      .toBuffer();
+    let fingerprint = BigInt(0);
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        fingerprint = (fingerprint << BigInt(1)) | BigInt(pixels[row * 9 + col] > pixels[row * 9 + col + 1]);
+      }
+    }
+    return { width, height, fingerprint };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Visually deduplicate the top images using 64-bit perceptual dHash so the exact same
+ * photo/GIF hosted on two different domains or filenames can never appear twice.
+ * Also filters out tiny (< 160px) icons/avatars and avoids repeating prior-turn fingerprints.
+ */
+export async function deduplicateVisualImages<T extends { url: string }>(
+  images: T[],
+  signal?: AbortSignal,
+  opts: { targetCount?: number; budgetMs?: number; priorFingerprints?: Iterable<bigint> } = {}
+): Promise<{ images: T[]; fingerprints: bigint[] }> {
+  if (!images.length) return { images: [], fingerprints: [] };
+  const target = Math.max(4, opts.targetCount ?? 20);
+  const probeCount = Math.min(images.length, Math.max(target * 2, 24));
+  const deadline = AbortSignal.timeout(opts.budgetMs ?? 5_000);
+  const sig = signal ? AbortSignal.any([signal, deadline]) : deadline;
+
+  const probes = new Array<{ width: number; height: number; fingerprint: bigint } | undefined>(probeCount);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(10, probeCount) }, async () => {
+      while (next < probeCount && !sig.aborted) {
+        const i = next++;
+        probes[i] = await fingerprintUrl(images[i].url, sig);
+      }
+    })
+  );
+
+  const seenFps: bigint[] = opts.priorFingerprints ? [...opts.priorFingerprints] : [];
+  const accepted: T[] = [];
+  const newFingerprints: bigint[] = [];
+
+  for (let i = 0; i < probeCount; i++) {
+    const fp = probes[i];
+    if (!fp) continue;
+    // Hamming distance <= 6 catches re-encoded / slightly cropped copies of the exact same photo/GIF.
+    if (seenFps.some((prev) => hammingDistance(prev, fp.fingerprint) <= 6)) continue;
+    seenFps.push(fp.fingerprint);
+    newFingerprints.push(fp.fingerprint);
+    accepted.push({ ...images[i], width: fp.width, height: fp.height });
+  }
+
+  // If sharp/network timed out before probing anything, fall back to the input list safely.
+  if (!accepted.length) return { images, fingerprints: [] };
+
+  // Append any unprobed tail items for the "View all N images" modal.
+  if (probeCount < images.length) {
+    accepted.push(...images.slice(probeCount));
+  }
+  return { images: accepted, fingerprints: newFingerprints };
 }
 
 function words(text: string): Set<string> {

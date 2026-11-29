@@ -89,6 +89,8 @@ interface SmartImageProps {
   eager?: boolean;
   /** Offset into fallback query candidates so multiple images with the same imageQuery never show duplicates. */
   candidateOffset?: number;
+  /** Canonical URLs already shown in sibling slots of the same message, skipped during fallback. */
+  excludeUrls?: Set<string>;
   onDisplayStatus?: (status: ImageDisplayStatus) => void;
   onDimensions?: (dims: { width: number; height: number }) => void;
   className?: string;
@@ -111,6 +113,7 @@ function ImageAttempt({
   quietActions = false,
   eager = false,
   candidateOffset = 0,
+  excludeUrls,
   onDisplayStatus,
   onDimensions,
   className = "",
@@ -119,7 +122,8 @@ function ImageAttempt({
     imageUrl ? [{ url: imageUrl }] : []
   );
   const [attempt, setAttempt] = useState({ index: 0, retries: 2 });
-  const [searching, setSearching] = useState(Boolean(imageQuery));
+  const [searching, setSearching] = useState(Boolean(imageQuery && !imageUrl));
+  const [fallbackRequested, setFallbackRequested] = useState(Boolean(imageQuery && !imageUrl));
   const [loadedUrl, setLoadedUrl] = useState<string>();
   const [saved, setSaved] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -145,9 +149,11 @@ function ImageAttempt({
     [onDimensions]
   );
 
+  // Only query /api/images when no direct imageUrl was supplied, or lazily after imageUrl fails.
   useEffect(() => {
-    if (!imageQuery) return;
+    if (!imageQuery || !fallbackRequested) return;
     let active = true;
+    setSearching(true);
     resolveImageQuery(imageQuery).then((fetched) => {
       if (!active) return;
       const distinct = new Map<string, CandidateImage>();
@@ -157,6 +163,7 @@ function ImageAttempt({
           ? [...fetched.slice(candidateOffset % fetched.length), ...fetched.slice(0, candidateOffset % fetched.length)]
           : fetched;
       for (const item of rotated) {
+        if (excludeUrls && item.url !== imageUrl && excludeUrls.has(item.url)) continue;
         if (!distinct.has(item.url)) distinct.set(item.url, item);
       }
       setCandidates([...distinct.values()]);
@@ -165,7 +172,7 @@ function ImageAttempt({
     return () => {
       active = false;
     };
-  }, [imageUrl, imageQuery, candidateOffset]);
+  }, [imageUrl, imageQuery, fallbackRequested, candidateOffset, excludeUrls]);
 
   const idx = attempt.index;
   const current = candidates[idx];
@@ -190,11 +197,14 @@ function ImageAttempt({
   }, [previewOpen]);
 
   const handleError = useCallback(() => {
+    if (imageQuery && !fallbackRequested) {
+      setFallbackRequested(true);
+    }
     setAttempt((prev) => prev !== attempt ? prev : {
       index: prev.retries > 0 ? prev.index + 1 : -1,
       retries: prev.retries - 1,
     });
-  }, [attempt]);
+  }, [attempt, imageQuery, fallbackRequested]);
 
   useEffect(() => {
     const image = imageRef.current;
@@ -245,6 +255,8 @@ function ImageAttempt({
         ? ""
         : "min-h-24"
       : "min-h-[180px] max-h-[360px]";
+
+  if (quietActions && status === "unavailable") return null;
 
   return (
     <>

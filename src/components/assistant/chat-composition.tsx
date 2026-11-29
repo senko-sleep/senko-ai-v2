@@ -11,19 +11,22 @@ import {
   type ImageDimensions,
   type ImageGroupItem,
 } from "@/lib/chat-image-layout";
-import { createSeededRng } from "@/lib/image-selection";
+import { canonicalImageKey, createSeededRng } from "@/lib/image-selection";
 import type { Msg } from "./lib";
 import "./chat-composition.css";
 
 type Props = {
   segments: ChatLayoutSegment[];
   images?: Msg["scrapedImages"];
+  imageQuery?: string;
   messageId: string;
   streaming?: boolean;
   uiImages?: Record<string, string[]>;
   onSendMessage?: (text: string) => void;
   onRunPrompt?: (text: string) => void;
 };
+
+const ADULT_QUERY_RE = /\b(r34|rule\s*34|nsfw|hentai|porn\w*|xxx|lewd|nude|nudes|naked|explicit|ecchi|erotic\w*|18\+|r-?18)\b/i;
 
 const IMAGE_STOP_WORDS = new Set(["the", "and", "for", "with", "from", "that", "this", "into", "photo", "image", "picture", "show", "real", "official"]);
 
@@ -54,6 +57,7 @@ function chooseImages(segments: ChatLayoutSegment[], images: Props["images"], me
   slots.sort((a, b) => imageTerms(b.query).length - imageTerms(a.query).length);
   const rng = createSeededRng(messageId || "senko-chat-layout");
   const used = new Set<number>();
+  const usedCanonical = new Set<string>();
   const hostCounts = new Map<string, number>();
 
   for (const slot of slots) {
@@ -64,6 +68,7 @@ function chooseImages(segments: ChatLayoutSegment[], images: Props["images"], me
     for (let i = 0; i < images.length; i++) {
       if (used.has(i)) continue;
       const image = images[i];
+      if (usedCanonical.has(canonicalImageKey(image.url))) continue;
       const alt = imageTerms(image.alt || "");
       const source = imageTerms(image.source || "");
       const urlTerms = imageTerms(image.url || "");
@@ -90,13 +95,19 @@ function chooseImages(segments: ChatLayoutSegment[], images: Props["images"], me
     // if its index is outside this message's actual result batch, use the first
     // unused result instead of leaving an empty image slot.
     if (picked === undefined) {
-      const originalIsAvailable = slot.original !== undefined && slot.original >= 0 && slot.original < images.length && !used.has(slot.original);
-      const firstAvailable = images.findIndex((_, index) => !used.has(index));
+      const originalIsAvailable =
+        slot.original !== undefined &&
+        slot.original >= 0 &&
+        slot.original < images.length &&
+        !used.has(slot.original) &&
+        !usedCanonical.has(canonicalImageKey(images[slot.original].url));
+      const firstAvailable = images.findIndex((img, index) => !used.has(index) && !usedCanonical.has(canonicalImageKey(img.url)));
       picked = originalIsAvailable ? slot.original : firstAvailable >= 0 ? firstAvailable : undefined;
     }
     if (picked !== undefined && picked >= 0 && picked < images.length && !used.has(picked)) {
       assignments.set(slot.node, picked);
       used.add(picked);
+      usedCanonical.add(canonicalImageKey(images[picked].url));
       const host = imageHost(images[picked]?.url);
       if (host) hostCounts.set(host, (hostCounts.get(host) ?? 0) + 1);
     }
@@ -120,7 +131,7 @@ interface PositionedImageItem extends ImageGroupItem {
   path: string;
 }
 
-export function ChatComposition({ segments, images, ...rich }: Props) {
+export function ChatComposition({ segments, images, imageQuery: messageImageQuery, ...rich }: Props) {
   const imageAssignments = useMemo(() => chooseImages(segments, images, rich.messageId), [segments, images, rich.messageId]);
   const slotOrder = useMemo(() => {
     const map = new Map<ChatLayoutNode, number>();
@@ -161,26 +172,67 @@ export function ChatComposition({ segments, images, ...rich }: Props) {
     });
   }, []);
 
+  const assignedUrls = useMemo(() => {
+    const set = new Set<string>();
+    if (!images?.length) return set;
+    for (const idx of imageAssignments.values()) {
+      const u = images[idx]?.url;
+      if (u) set.add(u);
+    }
+    return set;
+  }, [imageAssignments, images]);
+
+  function resolvedImageDims(node: ChatLayoutNode, path: string): ImageDimensions | undefined {
+    const measured = dimsMap[path];
+    if (measured) return measured;
+    const assignedImage = imageAssignments.get(node);
+    const imageIndex = assignedImage ?? (node.image !== undefined && node.image < (images?.length || 0) ? node.image : undefined);
+    const img = imageIndex !== undefined ? images?.[imageIndex] : undefined;
+    if (img?.width && img?.height) return { width: img.width, height: img.height };
+    return undefined;
+  }
+
   function renderImageFigure(node: ChatLayoutNode, path: string, weightOverride?: number) {
     const assignedImage = imageAssignments.get(node);
     const imageIndex = assignedImage ?? (node.image !== undefined && node.image < (images?.length || 0) ? node.image : undefined);
-    const dims = dimsMap[path];
+    // Once the server's verified image batch is present, omit excess slots beyond what we have
+    // instead of letting them re-fetch and render duplicate images.
+    if (!rich.streaming && images && images.length > 0 && imageIndex === undefined) {
+      return null;
+    }
+    const dims = resolvedImageDims(node, path);
     const style = {
       "--chat-weight": weightOverride ?? node.weight ?? 1,
       "--chat-span": Math.round(node.span ?? 1),
     } as CSSProperties;
+    // While streaming an image reply before the server batch arrives, hold a clean skeleton
+    // instead of firing a premature client-side /api/images fetch that would flash and swap.
+    if (rich.streaming && !images?.length && node.image !== undefined) {
+      return (
+        <div key={path} className="sk-chat-piece sk-chat-image" style={style}>
+          <div className="sk-skel aspect-[4/3] w-full rounded-2xl border border-[var(--sk-line)] bg-[var(--sk-raised)]" />
+        </div>
+      );
+    }
+    const rawFallbackQuery = node.imageQuery || (imageIndex === undefined ? node.alt || node.caption : undefined);
+    // Preserve adult/GIF search intent when the model's per-slot imageQuery strips qualifiers (e.g. "scissoring" vs "scissoring gifs porn").
+    const effectiveFallbackQuery =
+      messageImageQuery && ADULT_QUERY_RE.test(messageImageQuery) && (!rawFallbackQuery || !ADULT_QUERY_RE.test(rawFallbackQuery))
+        ? messageImageQuery
+        : rawFallbackQuery;
     return (
       <div key={path} className="sk-chat-piece sk-chat-image" style={style}>
         <figure className="m-0 min-w-0">
           <SmartImage
             imageUrl={imageIndex !== undefined ? images?.[imageIndex]?.url : undefined}
-            imageQuery={node.imageQuery || (imageIndex === undefined ? node.alt || node.caption : undefined)}
+            imageQuery={effectiveFallbackQuery}
             sourceUrl={imageIndex !== undefined ? images?.[imageIndex]?.source : undefined}
             alt={node.alt || (imageIndex !== undefined ? images?.[imageIndex]?.alt : undefined) || node.imageQuery || "Image"}
             width={node.aspect === "natural" ? dims?.width : undefined}
             height={node.aspect === "natural" ? dims?.height : undefined}
             aspect={node.aspect}
             candidateOffset={slotOrder.get(node) ?? 0}
+            excludeUrls={assignedUrls}
             onDimensions={(d) => handleDimensions(path, d)}
             quietActions
           />
@@ -205,7 +257,7 @@ export function ChatComposition({ segments, images, ...rich }: Props) {
       id: path,
       node,
       path,
-      aspectRatio: resolveImageAspect(node.aspect, dimsMap[path]),
+      aspectRatio: resolveImageAspect(node.aspect, resolvedImageDims(node, path)),
       hasCaption: Boolean(node.caption?.trim()),
     }));
 

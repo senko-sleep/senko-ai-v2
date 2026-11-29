@@ -32,12 +32,15 @@ const EDITORIAL_TITLE_NOISE =
   /\b(what it is|what it's not|what you need to know|everything you need to know|benefits|tips for|position guide|beginner'?s? guide|how to|are scissors a wedge|who does it|making it feel|scissor\s+sisters|clipart|vector|sticker|tesoura|craft\s+scissors|hair\s+scissors)\b/i;
 
 const EDITORIAL_URL_NOISE =
-  /(?:facebook-\d+x\d+|untitled-design|og[-_]?image|social[-_]?share|\/blogs\/|\/articles\/|\/health\/|\/happiness\/)/i;
+  /(?:facebook-\d+x\d+|untitled-design|og[-_]?image|social[-_]?share|clipart|no-background|hd-png|transparent-\d+|\/blogs\/|\/articles\/|\/health\/|\/happiness\/)/i;
 
 const TINY_THUMB_PATH_RE = /(?:\/images\/mini\/|\/thumbs?\/small\/|\/micro\/|[_/-]tiny[_/-])/i;
 
 const ADULT_MEDIA_HOSTS =
-  /(?:\/\/|\.)(?:pictoa\.com|sex\.com|sx\.cdn\.live|pimpandhost\.com|filesor\.com|redgifs\.com|imagefap\.com|erome\.com|phncdn\.com|pornhub\.com|xvideos\.com|xnxx\.com|donmai\.us|rule34\.xxx|gelbooru\.com|e621\.net|luscious\.net|nhentai\.net|hitomi\.la|booru\.org|imgbox\.com|imgur\.com|i\.redd\.it)(?:$|[/?#])/i;
+  /(?:\/\/|\.)(?:pictoa\.com|sex\.com|sx\.cdn\.live|pimpandhost\.com|filesor\.com|redgifs\.com|imagefap\.com|erome\.com|phncdn\.com|pornhub\.com|xhamster\.|xhcdn\.com|xvideos\.com|xnxx\.com|lezgifs\.com|donmai\.us|rule34\.xxx|gelbooru\.com|e621\.net|luscious\.net|nhentai\.net|hitomi\.la|booru\.org|spankbang\.com|eporner\.com|xfreehd\.com|sexvid\.xxx|pornpics\.com|nudevista\.com|motherless\.com|rule34\.paheal\.net|xbooru\.com)(?:$|[/?#])/i;
+
+const ADULT_CONTEXT_SIGNAL =
+  /\b(?:porn\w*|xxx|nsfw|sex\w*|nude\w*|naked|hentai|r34|rule\s*34|ecchi|lewd\w*|erotic\w*|lesbian\w*|pussy|vagina|clit\w*|cock|dick|penis|cum\w*|anal|boobs?|tits?|titties|breasts?|ass|butt|milf|babe|amateur|hardcore|tribbing|trib|fetish|bdsm|bondage|orgasm|masturbat\w*|dildo|vibrator|strip\w*|lingerie|onlyfans|adult|18\+|r-?18|pornhub|xhamster|xvideos|xnxx|pictoa|pimpandhost|redgifs|lezgifs|imagefap|erome|danbooru|gelbooru|e621|sfw\s*no)\b/i;
 
 /** FNV-1a 32-bit hash for string/number seeds. */
 export function hashSeed(seed: number | string): number {
@@ -223,9 +226,18 @@ export function scoreImageRelevance(query: string, img: ScrapedImage): number {
     else score -= 1.8;
   }
 
-  // Adult intent: reward real visual/media hosts and penalize editorial/educational articles.
+  // Adult intent: require at least one adult host or adult context signal so literal/SFW
+  // homonyms (cartoon scissors, "Scissor Sisters", pie, cats, etc.) never pollute explicit queries.
   if (wantsAdult) {
-    if (ADULT_MEDIA_HOSTS.test(img.url) || ADULT_MEDIA_HOSTS.test(img.source || "")) score += 1.5;
+    const hasAdultHost = ADULT_MEDIA_HOSTS.test(img.url) || ADULT_MEDIA_HOSTS.test(img.source || "");
+    const hasAdultText =
+      ADULT_CONTEXT_SIGNAL.test(img.alt || "") ||
+      ADULT_CONTEXT_SIGNAL.test(decodedPath) ||
+      ADULT_CONTEXT_SIGNAL.test(decodedSource);
+    if (!hasAdultHost && !hasAdultText) {
+      return -8;
+    }
+    if (hasAdultHost) score += 1.5;
     if (!wantsGuide && (EDITORIAL_TITLE_NOISE.test(img.alt || "") || EDITORIAL_JUNK_HOSTS.test(img.url) || EDITORIAL_JUNK_HOSTS.test(img.source || ""))) {
       score -= 6;
     }
@@ -234,8 +246,9 @@ export function scoreImageRelevance(query: string, img: ScrapedImage): number {
   // Penalize tiny thumbnails even if kept as fallback.
   if (isTinyThumbnailUrl(img.url)) score -= 4;
 
-  // Mild penalty for generic/empty alt text.
+  // Mild penalty for generic/empty alt text and scraped gallery pages (which often include site og:image logos).
   if (!img.alt || img.alt.trim().length < 3) score -= 0.3;
+  if (img.engine === "gallery") score -= 1.2;
 
   return score;
 }
@@ -249,10 +262,21 @@ function seededShuffle<T>(items: T[], rng: () => number): T[] {
   return copy;
 }
 
-function normalizeExcludeKey(url: string): string {
+/**
+ * Canonical dedup key that collapses CDN/shard mirror subdomains (s2.pictoa.com vs t1.pictoa.com,
+ * i.redd.it vs preview.redd.it, static-ca-cdn.eporner.com vs static-eu-cdn.eporner.com) and size variants.
+ */
+export function canonicalImageKey(url: string): string {
   try {
     const u = new URL(url);
-    return (u.origin + u.pathname.replace(/\/$/, "")).toLowerCase();
+    const parts = u.hostname.toLowerCase().split(".").filter(Boolean);
+    const rootHost = parts.length >= 2 ? parts.slice(-2).join(".") : u.hostname.toLowerCase();
+    const path = u.pathname
+      .toLowerCase()
+      .replace(/\/$/, "")
+      .replace(/\.(jpe?g|png|webp|gif|avif)$/, "")
+      .replace(/\/(thumbnails?|thumbs?|samples?|previews?|mini)\//g, "/");
+    return `${rootHost}${path}`;
   } catch {
     return url.toLowerCase();
   }
@@ -261,7 +285,7 @@ function normalizeExcludeKey(url: string): string {
 /**
  * Filter out crappy/irrelevant images, group high-relevance matches into quality tiers,
  * and apply deterministic seeded shuffling + host diversity so every request gets a fresh,
- * unique, on-topic set of images.
+ * unique, on-topic set of images with zero repeats.
  */
 export function selectUniqueRelevantImages(
   query: string,
@@ -275,26 +299,37 @@ export function selectUniqueRelevantImages(
   const exclude = new Set<string>();
   if (opts.excludeUrls) {
     for (const u of opts.excludeUrls) {
-      if (u) exclude.add(normalizeExcludeKey(u));
+      if (u) exclude.add(canonicalImageKey(u));
     }
   }
 
-  // 1. Exclude previously shown URLs when enough fresh ones exist.
-  const fresh = exclude.size ? candidates.filter((c) => !exclude.has(normalizeExcludeKey(c.url))) : candidates;
-  const working = fresh.length >= Math.min(4, candidates.length) ? fresh : candidates;
+  // 0. Deduplicate cross-CDN mirror URLs up front (e.g. s2.pictoa.com vs t1.pictoa.com).
+  const seenKeys = new Set<string>();
+  const uniqueCandidates: ScrapedImage[] = [];
+  for (const c of candidates) {
+    const key = canonicalImageKey(c.url);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    uniqueCandidates.push(c);
+  }
 
-  // 2. Drop low-quality editorial banners / tiny thumbnails when enough clean images exist.
+  // 1. Strictly exclude previously shown URLs whenever ANY fresh image exists.
+  const fresh = exclude.size ? uniqueCandidates.filter((c) => !exclude.has(canonicalImageKey(c.url))) : uniqueCandidates;
+  const working = fresh.length > 0 ? fresh : uniqueCandidates;
+
+  // 2. Drop low-quality editorial banners / tiny thumbnails when clean images exist.
   const clean = working.filter((c) => !isLowQualityImageCandidate(query, c));
-  const qualityPool = clean.length >= Math.min(4, working.length) ? clean : working;
+  const qualityPool = clean.length > 0 ? clean : working;
 
-  // 3. Score every candidate for relevance and drop strictly irrelevant items when relevant ones exist.
+  // 3. Score every candidate for relevance and NEVER dump irrelevant/trash items back in when relevant ones exist.
   const scored = qualityPool.map((img, index) => ({
     img,
     index,
     score: scoreImageRelevance(query, img),
   }));
   const relevant = scored.filter((s) => s.score > 0);
-  const active = relevant.length >= Math.min(3, scored.length) ? relevant : scored;
+  const active = relevant.length > 0 ? relevant : scored.filter((s) => s.score > -5);
+  if (!active.length) return [];
 
   // Without a seed, preserve pure relevance + original order (deterministic for tests/callers).
   if (opts.seed === undefined) {

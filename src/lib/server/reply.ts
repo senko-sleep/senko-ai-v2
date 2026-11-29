@@ -13,8 +13,9 @@ import { absorbMemories, chatSystemPrompt, stripMemoryTags, takeStatusTag } from
 import { ADULT_IMAGE_QUERY, detectCollageRequest, detectImageFollowUp, detectImageIntentQuery, extractImagesTag, extractRequestedImageCount, searchMultiEngineImages, type ScrapedImage } from "./images";
 import { gatherLiveGroundingNote, gatherEntityGroundingNote, extractEntityQuery } from "./grounding";
 import { sanitizeYouTubeInReply, verifyYouTubeVideo } from "./youtube";
-import { onlyReachableImages, verifyGalleryImages } from "./gallery-images";
+import { deduplicateVisualImages, onlyReachableImages, verifyGalleryImages } from "./gallery-images";
 import { buildFallbackImageLayout, countChatLayoutImages, hasChatLayoutImages, injectFallbackChatLayout, splitChatLayouts } from "@/lib/chat-layout";
+import { canonicalImageKey } from "@/lib/image-selection";
 import { lastSubject, resolveSubject } from "./subject-context";
 import { checkAdultImageRequest } from "./adult-guard";
 import { personalityFor, safeSearchFor } from "./persona";
@@ -183,11 +184,24 @@ function traceReply(o: ReplyOptions) {
   };
 }
 
+// Per-chat perceptual dHash memory so visually identical images on different URLs never repeat across turns.
+const chatVisualFingerprints = new Map<string, Set<bigint>>();
+
+function getChatFingerprints(chatId: string): Set<bigint> {
+  let set = chatVisualFingerprints.get(chatId);
+  if (!set) {
+    if (chatVisualFingerprints.size > 200) chatVisualFingerprints.clear();
+    set = new Set<bigint>();
+    chatVisualFingerprints.set(chatId, set);
+  }
+  return set;
+}
+
 async function scrapeForChat(
   query: string,
   signal?: AbortSignal,
   safe: Awaited<ReturnType<typeof safeSearchFor>> = "off",
-  selection?: { seed?: number | string; excludeUrls?: Iterable<string>; minDesired?: number }
+  selection?: { chatId?: string; seed?: number | string; excludeUrls?: Iterable<string>; minDesired?: number }
 ): Promise<ScrapedImage[]> {
   if (process.env.SENKO_DISABLE_IMAGE_SCRAPE === "1") return [];
   try {
@@ -197,29 +211,41 @@ async function scrapeForChat(
     // Only links that really serve a picture (HTTP 200 + image) reach the chat.
     let reachable = await onlyReachableImages(found, signal, { budgetMs: 6_000 });
     // If the user explicitly asked for a larger set (e.g. 20) and page 1 came up short,
-    // top up from page 2 while excluding everything already seen.
+    // top up from pages 2-3 while excluding everything already seen (collapsed across CDN mirrors).
     const minDesired = selection?.minDesired ?? 0;
-    if (minDesired > reachable.length && !signal?.aborted) {
+    const dedupKeys = new Set(reachable.map((img) => canonicalImageKey(img.url)));
+    for (let nextPage = 2; nextPage <= 3 && minDesired > reachable.length && !signal?.aborted; nextPage++) {
       const seenUrls = new Set<string>([
         ...(selection?.excludeUrls ?? []),
         ...reachable.map((img) => img.url),
       ]);
-      const p2Deadline = AbortSignal.timeout(8_000);
-      const p2Sig = signal ? AbortSignal.any([signal, p2Deadline]) : p2Deadline;
-      const more = (await searchMultiEngineImages(query, 2, STORED_IMAGES, p2Sig, safe, {
-        seed: selection?.seed !== undefined ? `${selection.seed}:p2` : undefined,
+      const nextDeadline = AbortSignal.timeout(8_000);
+      const nextSig = signal ? AbortSignal.any([signal, nextDeadline]) : nextDeadline;
+      const more = (await searchMultiEngineImages(query, nextPage, STORED_IMAGES, nextSig, safe, {
+        seed: selection?.seed !== undefined ? `${selection.seed}:p${nextPage}` : undefined,
         excludeUrls: seenUrls,
       })).images;
       const moreReachable = await onlyReachableImages(more, signal, { budgetMs: 4_500 });
-      const dedup = new Set(reachable.map((img) => img.url));
       for (const img of moreReachable) {
-        if (!dedup.has(img.url)) {
-          dedup.add(img.url);
+        const key = canonicalImageKey(img.url);
+        if (!dedupKeys.has(key)) {
+          dedupKeys.add(key);
           reachable.push(img);
         }
       }
     }
-    return reachable;
+    // Visual perceptual deduplication (64-bit dHash) removes identical photos/GIFs hosted on different URLs
+    // and filters out tiny (< 160px) logos/icons.
+    const priorFps = selection?.chatId ? getChatFingerprints(selection.chatId) : undefined;
+    const deduped = await deduplicateVisualImages(reachable, signal, {
+      targetCount: Math.max(8, minDesired),
+      budgetMs: 5_000,
+      priorFingerprints: priorFps,
+    });
+    if (priorFps) {
+      for (const fp of deduped.fingerprints) priorFps.add(fp);
+    }
+    return deduped.images;
   } catch {
     return [];
   }
@@ -239,7 +265,7 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
   const lastImageQuery = [...storedHistory.slice(0, -1)].reverse().find((m) => m.meta?.imageQuery)?.meta?.imageQuery;
   // Unique per-reply seed + exclude images already shown in this chat so every reply feels fresh.
   const priorImageUrls = storedHistory.flatMap((m) => m.meta?.scrapedImages?.map((img) => img.url) ?? []);
-  const imageSelection = { seed: assistantMessageId, excludeUrls: priorImageUrls };
+  const imageSelection = { chatId: o.chatId, seed: assistantMessageId, excludeUrls: priorImageUrls };
 
   // "send me a voice message" / "say that out loud": the reply is spoken in Senko's voice.
   const lastReply = [...storedHistory.slice(0, -1)].reverse().find((m) => m.role === "assistant" && m.content.trim() && !m.meta?.error);
@@ -439,7 +465,7 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
         : `The fetcher returns a large pool (not capped at 4): use available image indexes 0 through 11 (or up to 24 when the user wants a larger set). Never claim the fetcher caps at 4.`;
       pageNote = [
         pageNote,
-        `IMAGE RESULTS: the app is fetching images using this broad request: "${imageQuery}". This is an image request, not a web-results request: do not produce search-result lists, source cards, or action tags. Interpret the user's complete request and fulfill each part. Design a responsive chat-layout around the subject and requested content; decide its structure, hierarchy, grouping, proportions, captions, and prose yourself for this turn. ${countGuidance} For any imageQuery fallback, extract a concise subject-only query from the user's request; omit instructions such as layout or explanation. If the user asks who or what the subject is, include a clear, accurate explanation alongside relevant images. Do not use a fixed template or thumbnail strip. Use supported chat-layout types and properties; don't invent image URLs or add an [[images: ...]] tag.`,
+        `IMAGE RESULTS: the app is fetching images using this broad request: "${imageQuery}". This is an image request, not a web-results request: do not produce search-result lists, source cards, or action tags. Interpret the user's complete request and fulfill each part. Design a responsive chat-layout around the subject and requested content; decide its structure, hierarchy, grouping, proportions, and prose yourself for this turn. ${countGuidance} Animated GIFs and WebPs play directly in chat (never claim they are stills). Omit fake captions describing pixels you cannot see; keep any captions brief and factual. For any imageQuery fallback, keep the user's exact subject and qualifiers (omitting quantity words like "about 20"). If the user asks who or what the subject is, include a clear, accurate explanation alongside relevant images. Do not use a fixed template or thumbnail strip. Use supported chat-layout types and properties; don't invent image URLs or add an [[images: ...]] tag.`,
       ]
         .filter(Boolean)
         .join("\n\n");

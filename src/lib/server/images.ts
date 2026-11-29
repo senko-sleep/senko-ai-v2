@@ -12,6 +12,9 @@ export interface ScrapedImage {
   alt: string;
   source: string;
   engine: string;
+  /** Natural pixel dimensions when measured on the server (prevents layout shift/glitching). */
+  width?: number;
+  height?: number;
   /** Show after every other source (e.g. fan art for what is probably a real person). */
   late?: boolean;
 }
@@ -42,7 +45,7 @@ const QUERY_SUFFIXES = [
 
 export function isValidImageUrl(src: string): boolean {
   if (!src || !src.startsWith("http")) return false;
-  if (/data:|\.svg|favicon|pixel|tracking|1x1|spacer|blank\.|placeholder|badge|button|icon|logo|sprite/i.test(src)) {
+  if (/data:|\.svg|favicon|apple-touch|site-icon|pixel|tracking|1x1|spacer|blank\.|placeholder|badge|button|icon|logo|sprite|avatar|watermark|brand[-_]?mark|default[-_]?og|og[-_]?default/i.test(src)) {
     return false;
   }
   if (/gstatic\.com|google\.com\/images|encrypted-tbn|googleusercontent\.com|schema\.org|bing\.com\/th\?id=OIP/i.test(src)) {
@@ -61,7 +64,7 @@ export function isValidImageUrl(src: string): boolean {
 
 /** SFW-only reaction-GIF, meme, video-thumb, clipart, Pinterest, and stock hosts that pollute explicit adult queries. */
 const SFW_ONLY_HOSTS_FOR_ADULT =
-  /(?:\/\/|\.)(?:tenor\.com|giphy\.com|gifer\.com|makeagif\.com|imgflip\.com|memegenerator\.net|ytimg\.com|youtube\.com|pinimg\.com|pinterest\.com|redbubble\.com|etsy\.com|teepublic\.com|vecteezy\.com|freepik\.com|pngtree\.com|depositphotos\.com|cleanpng\.com|kindpng\.com|kissclipart\.com|clipartmax\.com|pinclipart\.com|stock\.adobe\.com|canstockphoto\.com|vectorstock\.com|shutterstock\.com|istockphoto\.com|gettyimages\.com|alamy\.com|dreamstime\.com|123rf\.com|wikimedia\.org|wikipedia\.org)(?:$|[/?#])/i;
+  /(?:\/\/|\.)(?:tenor\.com|giphy\.com|gifer\.com|gifdb\.com|makeagif\.com|imgflip\.com|memegenerator\.net|ytimg\.com|youtube\.com|pinimg\.com|pinterest\.com|redbubble\.com|etsy\.com|teepublic\.com|vecteezy\.com|freepik\.com|pngtree\.com|pngitem\.com|webstockreview\.net|depositphotos\.com|cleanpng\.com|kindpng\.com|kissclipart\.com|clipartmax\.com|pinclipart\.com|stock\.adobe\.com|canstockphoto\.com|vectorstock\.com|shutterstock\.com|istockphoto\.com|gettyimages\.com|alamy\.com|dreamstime\.com|123rf\.com|wikimedia\.org|wikipedia\.org|s-nbcnews\.com|nbcnews\.com|storage\.googleapis\.com)(?:$|[/?#])/i;
 
 function isSfwOnlyForAdult(img: ScrapedImage): boolean {
   return SFW_ONLY_HOSTS_FOR_ADULT.test(img.url) || (Boolean(img.source) && SFW_ONLY_HOSTS_FOR_ADULT.test(img.source));
@@ -184,12 +187,13 @@ async function fetchBingImages(query: string, page: number, safe: SafeSearch = "
 }
 
 // ── 3. DUCKDUCKGO IMAGES (3 pages via i.js JSON API) ──
-async function fetchDDGImages(query: string, page: number): Promise<ScrapedImage[]> {
+async function fetchDDGImages(query: string, page: number, safe: SafeSearch = "off"): Promise<ScrapedImage[]> {
   const results: ScrapedImage[] = [];
   const seen = new Set<string>();
   try {
     const encoded = encodeURIComponent(query);
-    const tokenRes = await fetch(`https://duckduckgo.com/?q=${encoded}&kp=-2&iax=images&ia=images`, {
+    const kp = safe === "off" ? "-2" : safe === "moderate" ? "-1" : "1";
+    const tokenRes = await fetch(`https://duckduckgo.com/?q=${encoded}&kp=${kp}&iax=images&ia=images`, {
       headers: { ...HEADERS, Accept: "text/html" },
       signal: AbortSignal.timeout(6500),
     });
@@ -201,7 +205,7 @@ async function fetchDDGImages(query: string, page: number): Promise<ScrapedImage
     const offsets = Array.from({ length: 3 }, (_, i) => (page - 1) * 300 + i * 100);
     const pages = await Promise.allSettled(
       offsets.map((off) =>
-        fetch(`https://duckduckgo.com/i.js?l=us-en&o=json&q=${encoded}&vqd=${vqd}&f=,,,,,&p=-1&s=${off}`, {
+        fetch(`https://duckduckgo.com/i.js?l=us-en&o=json&q=${encoded}&vqd=${vqd}&f=,,,,,&p=${kp}&s=${off}`, {
           headers: { "User-Agent": UA, Accept: "application/json", Referer: "https://duckduckgo.com/" },
           signal: AbortSignal.timeout(8000),
         }).then((r) => r.json())
@@ -704,15 +708,19 @@ export async function scrapeImagesFromPageUrl(pageUrl: string, defaultAlt = ""):
       if (s) addImage(imgs, seen, { url: s, alt: defaultAlt, source: pageUrl, engine: "gallery" });
     }
 
-    const imgRegex = /<img[^>]*src=["'](https?:\/\/[^"']+)["'][^>]*>/gi;
+    const imgRegex = /<img\b[^>]*src=["'](https?:\/\/[^"']+)["'][^>]*>/gi;
     let imgM: RegExpExecArray | null;
     while ((imgM = imgRegex.exec(html)) !== null) {
       const widthM = imgM[0].match(/width=["']?(\d+)/i);
-      if (widthM && parseInt(widthM[1], 10) < 80) continue;
+      if (widthM && parseInt(widthM[1], 10) < 160) continue;
       const heightM = imgM[0].match(/height=["']?(\d+)/i);
-      if (heightM && parseInt(heightM[1], 10) < 80) continue;
+      if (heightM && parseInt(heightM[1], 10) < 160) continue;
+      const altM = imgM[0].match(/\balt=["']([^"']*)["']/i);
+      const imgAlt = altM?.[1]?.trim() || "";
+      // Skip obvious site logos / brand icons scraped from page headers/footers.
+      if (/\b(logo|avatar|brand|icon|banner|ad|sponsor)\b/i.test(imgAlt)) continue;
       const s = resolveImg(imgM[1]);
-      if (s) addImage(imgs, seen, { url: s, alt: defaultAlt, source: pageUrl, engine: "gallery" });
+      if (s) addImage(imgs, seen, { url: s, alt: imgAlt || defaultAlt, source: pageUrl, engine: "gallery" });
     }
 
     const linkImgRegex = /<a[^>]*href=["'](https?:\/\/[^"']+\.(?:jpg|jpeg|png|webp|gif)[^"']*)["']/gi;
@@ -851,7 +859,7 @@ export async function searchMultiEngineImages(
   const jobs = [
     engine("google", () => fetchGoogleImages(query, page, safe, signal, limit)),
     engine("bing", () => fetchBingImages(pagedQuery, page, safe)),
-    engine("ddg", () => fetchDDGImages(pagedQuery, page)),
+    engine("ddg", () => fetchDDGImages(pagedQuery, page, safe)),
     engine("wallhaven", () => fetchWallhavenImages(query, page, nsfw)),
     engine("booru", () => (safe === "strict" ? Promise.resolve([]) : fetchBooruEngines(safe === "off" ? query : query.replace(ADULT_IMAGE_QUERY, ""), page))),
     engine("gallery", () => scrapeGalleryImages(pagedQuery)),

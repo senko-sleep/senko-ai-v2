@@ -106,7 +106,7 @@ describe("image URL quality and adult-query filtering", () => {
         { link: "https://i.pinimg.com/474x/34/1d/1e/341d1ee8a2b2598fe844db8ebc82512a.jpg", title: "Scissors Scissoring GIF | Gifs, Tesoura", image: { contextLink: "https://www.pinterest.com/pin/123" } },
         { link: "https://i.ytimg.com/vi/abc/maxresdefault.jpg", title: "YouTube thumb", image: { contextLink: "https://www.youtube.com/watch?v=abc" } },
         { link: "https://external-preview.redd.it/xyz.jpg?blur=40&auto=webp", title: "Blurred", image: { contextLink: "https://www.reddit.com/r/test" } },
-        { link: "https://cdn.adult-example.com/real.gif", title: "Real result", image: { contextLink: "https://adult-example.com/1" } },
+        { link: "https://cdn.adult-example.com/real.gif", title: "Scissoring Porn GIF", image: { contextLink: "https://adult-example.com/1" } },
       ],
     }), { status: 200 })));
 
@@ -118,6 +118,8 @@ describe("image URL quality and adult-query filtering", () => {
     const candidates: ScrapedImage[] = [
       { url: "https://post.greatist.com/wp-content/uploads/137040-scissoring-1200x628-facebook-1200x628.jpg", alt: "Scissoring: Benefits and Tips", source: "https://greatist.com/happiness/scissoring", engine: "bing" },
       { url: "https://www.thepinknews.com/wp-content/uploads/Untitled-design.jpg?resize=70", alt: "What is scissoring?", source: "https://thepinknews.com/scissoring", engine: "bing" },
+      { url: "https://robertyarde.com/wp-content/uploads/2019/08/Scissors_1080.gif", alt: "Scissors – robertyarde.com", source: "https://robertyarde.com/portfolio-items/scissors/", engine: "bing" },
+      { url: "https://cdn.example.com/orc-monster.jpg", alt: "Orc warrior fantasy", source: "https://example.com/orc", engine: "bing" },
       { url: "https://cdn.donmai.us/original/abc.gif", alt: "2boys, animal_ears, bald", source: "https://danbooru.donmai.us/posts/1", engine: "danbooru" },
       { url: "https://s2.pictoa.com/media/scissoring-1.gif", alt: "Scissoring GIF #1", source: "https://pictoa.com/albums/scissoring", engine: "bing" },
       { url: "https://ist7-1.filesor.com/Lesbian-scissoring-04.gif", alt: "Scissor | Pimpandhost", source: "https://pimpandhost.com/s/scissor", engine: "bing" },
@@ -127,7 +129,7 @@ describe("image URL quality and adult-query filtering", () => {
     const out = selectUniqueRelevantImages("scissoring gifs porn", candidates, { seed: "seed-a", limit: 10 });
     expect(out.map((i) => i.url)).toHaveLength(3);
     expect(out.every((i) => i.url.endsWith(".gif") || i.url.includes(".gif?"))).toBe(true);
-    expect(out.some((i) => i.url.includes("greatist.com") || i.url.includes("thepinknews.com") || i.url.includes("donmai.us"))).toBe(false);
+    expect(out.some((i) => i.url.includes("greatist.com") || i.url.includes("thepinknews.com") || i.url.includes("donmai.us") || i.url.includes("robertyarde.com") || i.url.includes("orc"))).toBe(false);
   });
 
   it("produces unique selections for different seeds while staying deterministic for the same seed and excluding prior URLs", () => {
@@ -156,5 +158,26 @@ describe("image URL quality and adult-query filtering", () => {
     expect(detectImageFollowUp("hm 20 of them not just 4", "scissoring gifs porn")).toBe("scissoring gifs porn");
     expect(detectImageFollowUp("more please", "scissoring gifs porn")).toBe("scissoring gifs porn");
     expect(detectImageFollowUp("what is the weather today", "scissoring gifs porn")).toBeUndefined();
+  });
+
+  it("deduplicates cross-CDN mirror URLs and blocks SFW Reddit wrestling/homonym posts on adult queries", () => {
+    const candidates: ScrapedImage[] = [
+      { url: "https://s2.pictoa.com/media/galleries/294/abc.gif", alt: "Scissoring Porn GIF", source: "https://pictoa.com/1", engine: "bing" },
+      { url: "https://t1.pictoa.com/media/galleries/294/abc.gif", alt: "Scissoring Porn GIF", source: "https://pictoa.com/1", engine: "bing" },
+      { url: "https://i.redd.it/scissored-hard-v0-123.jpg", alt: "Scissored hard : r/headscissors", source: "https://www.reddit.com/r/headscissors/1", engine: "bing" },
+      { url: "https://s2.pictoa.com/media/galleries/294/def.gif", alt: "Scissoring XXX GIF", source: "https://pictoa.com/2", engine: "bing" },
+    ];
+
+    const first = selectUniqueRelevantImages("scissoring gifs porn", candidates, { seed: "s1", limit: 10 });
+    expect(first).toHaveLength(2);
+    expect(first.some((i) => i.url.includes("i.redd.it"))).toBe(false);
+
+    // Excluding the s2 mirror also excludes the t1 mirror on the next turn.
+    const second = selectUniqueRelevantImages("scissoring gifs porn", candidates, {
+      seed: "s2",
+      limit: 10,
+      excludeUrls: ["https://s2.pictoa.com/media/galleries/294/abc.gif"],
+    });
+    expect(second.map((i) => i.url)).toEqual(["https://s2.pictoa.com/media/galleries/294/def.gif"]);
   });
 });

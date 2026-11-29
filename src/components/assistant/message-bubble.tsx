@@ -400,6 +400,7 @@ export const MessageBubble = memo(function MessageBubble({
               messageId={msg.id}
               segments={composition}
               images={msg.scrapedImages}
+              imageQuery={msg.imageQuery}
               streaming={streaming}
               uiImages={msg.uiImages}
               onSendMessage={streaming ? undefined : onSendMessage}

@@ -90,6 +90,8 @@ export interface ScrapedImage {
   alt?: string;
   source?: string;
   engine?: string;
+  width?: number;
+  height?: number;
 }
 
 export interface ChatSummary {
