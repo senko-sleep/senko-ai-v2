@@ -88,6 +88,7 @@ interface SmartImageProps {
   quietActions?: boolean;
   eager?: boolean;
   onDisplayStatus?: (status: ImageDisplayStatus) => void;
+  onDimensions?: (dims: { width: number; height: number }) => void;
   className?: string;
 }
 
@@ -108,6 +109,7 @@ function ImageAttempt({
   quietActions = false,
   eager = false,
   onDisplayStatus,
+  onDimensions,
   className = "",
 }: SmartImageProps) {
   const [candidates, setCandidates] = useState<CandidateImage[]>(() =>
@@ -119,9 +121,26 @@ function ImageAttempt({
   const [saved, setSaved] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const imageRef = useRef<HTMLImageElement>(null);
+  const lastDimsRef = useRef<string>("");
   const previewRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closePreviewRef = useRef<HTMLButtonElement>(null);
+
+  const reportDimensions = useCallback(
+    (img: HTMLImageElement | null) => {
+      if (!img || !onDimensions) return;
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      if (w > 0 && h > 0) {
+        const key = `${w}x${h}`;
+        if (lastDimsRef.current !== key) {
+          lastDimsRef.current = key;
+          onDimensions({ width: w, height: h });
+        }
+      }
+    },
+    [onDimensions]
+  );
 
   useEffect(() => {
     if (!imageQuery) return;
@@ -175,8 +194,10 @@ function ImageAttempt({
     if (!image || !currentUrl || imgLoaded) return;
     // The image may have finished while React was hydrating server-rendered markup.
     if (image.complete) {
-      if (image.naturalWidth > 0) setLoadedUrl(currentUrl);
-      else handleError();
+      if (image.naturalWidth > 0) {
+        reportDimensions(image);
+        setLoadedUrl(currentUrl);
+      } else handleError();
       return;
     }
     // Lazy images only start their deadline once the browser is close to showing them.
@@ -194,7 +215,7 @@ function ImageAttempt({
       observer?.disconnect();
       clearTimeout(timer);
     };
-  }, [currentUrl, eager, handleError, imgLoaded]);
+  }, [currentUrl, eager, handleError, imgLoaded, reportDimensions]);
 
   const cycleImage = useCallback(
     (e: React.MouseEvent) => {
@@ -213,7 +234,9 @@ function ImageAttempt({
       : aspect === "square"
       ? "aspect-square"
       : aspect === "natural"
-      ? "min-h-24"
+      ? imgLoaded
+        ? ""
+        : "min-h-24"
       : "min-h-[180px] max-h-[360px]";
 
   return (
@@ -240,7 +263,10 @@ function ImageAttempt({
             loading={eager ? "eager" : "lazy"}
             decoding="async"
             referrerPolicy="no-referrer"
-            onLoad={() => setLoadedUrl(currentUrl)}
+            onLoad={(e) => {
+              reportDimensions(e.currentTarget);
+              setLoadedUrl(currentUrl);
+            }}
             onError={handleError}
             className={`${aspect === "natural" ? "block h-auto w-full" : "h-full w-full object-cover"} motion-safe:transition-[opacity,transform] motion-safe:duration-300 motion-safe:group-hover/img:scale-[1.015] ${
               imgLoaded ? "opacity-100" : "opacity-0"

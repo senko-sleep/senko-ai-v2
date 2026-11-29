@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectComicRequest, OTHER_SITE, parseSeriesChoice, parseSourceChoice } from "@/lib/comics/intent";
 import {
-  COMIC_SOURCES, aboutSubject, parseGalleryPage, parseGallerySearch, parseEhGallery, parseEhImage, parseEhSearch, parseTapasPages, parseTapasSearch,
+  COMIC_SOURCES, aboutSubject, parseGalleryPage, parseGallerySearch, parseEhGallery, parseEhImage, parseEhSearch, parseTapasPages, parseTapasSearch, searchComics,
   parseWebtoonEpisodes, parseWebtoonPages, parseWebtoonSearch, sourcesFor,
 } from "@/lib/server/comics";
 import type { ComicSeries } from "@/lib/comics/types";
@@ -53,6 +53,12 @@ describe("detectComicRequest", () => {
     expect(detectComicRequest("send me a nsfw manga of fnf")).toEqual({ query: "fnf", source: undefined, explicit: true });
     expect(detectComicRequest("send me a manga of fnf")?.explicit).toBeUndefined();
     expect(detectComicRequest("fnf rule 34 hentai ui i wanna read a comic here")).toEqual({ query: "fnf", source: undefined, explicit: true });
+  });
+
+  it("keeps random adult-reader intent instead of searching filler words", () => {
+    expect(detectComicRequest("open a random hentai for me so i can read it here")).toEqual({ query: "random", source: undefined, explicit: true });
+    expect(detectComicRequest("open a random hentai about FNF for me so i can read it here")).toEqual({ query: "FNF", source: undefined, explicit: true });
+    expect(detectComicRequest("i wanna read a hentai on here")).toEqual({ query: "random", source: undefined, explicit: true });
   });
 
   it("knows the new sites, and that e-hentai means adult", () => {
@@ -110,6 +116,18 @@ describe("site lists", () => {
     expect(aboutSubject({ title: "Gallery", description: "parody:friday night funkin, character:girlfriend" }, q)).toBe(true);
     expect(aboutSubject({ title: "[GD Mechano] n.f.n.f. [Dante x Vergil]" }, q)).toBe(false);
     expect(aboutSubject({ title: "Koyanslaya CN FN" }, q)).toBe(false);
+  });
+
+  it("uses the archive's default popular list for a random adult pick", async () => {
+    const fetchMock = vi.fn(async () => new Response("", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const found = await searchComics("hentaifox", [], "off", undefined, true, { random: true, relevance: false });
+      expect(found).toEqual([]);
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("https://hentaifox.com/search/?q=&sort=popular"), expect.any(Object));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

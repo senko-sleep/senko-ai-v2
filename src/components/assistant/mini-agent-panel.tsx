@@ -10,7 +10,7 @@
  * non-obstructive.
  */
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -71,7 +71,7 @@ function StepRow({ step }: { step: AgentStep }) {
           {step.label}
         </span>
         {step.detail && (
-          <span className="ml-1 truncate text-[11px] text-[var(--sk-faint)]">
+          <span className="ml-1 truncate text-[12px] text-[var(--sk-faint)]">
             — {step.detail}
           </span>
         )}
@@ -80,7 +80,7 @@ function StepRow({ step }: { step: AgentStep }) {
             href={step.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="ml-1 break-all text-[11px] text-[var(--sk-accent-ink)] underline hover:opacity-80"
+            className="ml-1 break-all text-[12px] text-[var(--sk-accent-ink)] underline hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sk-accent)]"
           >
             {(() => {
               try {
@@ -102,8 +102,15 @@ export const MiniAgentPanel = memo(function MiniAgentPanel({
   taskLabel,
   onDismiss,
 }: MiniAgentPanelProps) {
-  const [expanded, setExpanded] = useState(true);
+  // Active work stays visible; completed work leaves a compact summary in chat.
+  // Users can reopen the saved timeline at any time.
+  const [expanded, setExpanded] = useState(running);
   const listRef = useRef<HTMLUListElement>(null);
+  const stepsId = useId();
+
+  useEffect(() => {
+    setExpanded(running);
+  }, [running]);
 
   // Auto-scroll step list to bottom when new steps arrive.
   useEffect(() => {
@@ -126,7 +133,7 @@ export const MiniAgentPanel = memo(function MiniAgentPanel({
 
   return (
     <div
-      className="my-2 overflow-hidden rounded-xl border border-[var(--sk-line)] bg-[var(--sk-surface)] text-[var(--sk-text)] shadow-sm"
+      className="my-2 max-w-[680px] overflow-hidden rounded-lg border border-[var(--sk-line)]/70 bg-[var(--sk-surface)] text-[var(--sk-text)]"
       role="region"
       aria-label="Mini agent task panel"
     >
@@ -161,22 +168,20 @@ export const MiniAgentPanel = memo(function MiniAgentPanel({
         {/* Task label */}
         <div className="min-w-0 flex-1">
           <p className="truncate text-[12px] font-medium leading-tight">{label}</p>
-          <p className="text-[10.5px] text-[var(--sk-muted)]">{summary}</p>
+          <p className="text-[12px] text-[var(--sk-muted)]">{summary}</p>
         </div>
 
         {/* Zap icon — indicates this is an active mini-agent */}
-        <Zap
-          size={11}
-          className="shrink-0 text-[var(--sk-accent-ink)] opacity-70"
-          aria-hidden
-        />
+        {running && <Zap size={11} className="shrink-0 text-[var(--sk-accent-ink)] opacity-70" aria-hidden />}
 
         {/* Expand / collapse toggle */}
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="sk-btn h-6 w-6 shrink-0 rounded-md text-[var(--sk-faint)] hover:text-[var(--sk-text)]"
+          className="sk-btn h-6 w-6 shrink-0 rounded-md text-[var(--sk-faint)] hover:text-[var(--sk-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sk-accent)]"
           aria-label={expanded ? "Collapse task steps" : "Expand task steps"}
+          aria-expanded={expanded}
+          aria-controls={stepsId}
           title={expanded ? "Collapse" : "Expand"}
         >
           {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
@@ -197,8 +202,8 @@ export const MiniAgentPanel = memo(function MiniAgentPanel({
       </div>
 
       {/* Step list */}
-      {expanded && steps.length > 0 && (
-        <div className="border-t border-[var(--sk-line)] px-3 pb-2 pt-1.5">
+      <div id={stepsId} hidden={!expanded}>
+        {steps.length > 0 && <div className="border-t border-[var(--sk-line)] px-3 pb-2 pt-1.5">
           <ul
             ref={listRef}
             className="max-h-44 space-y-0.5 overflow-y-auto"
@@ -209,8 +214,8 @@ export const MiniAgentPanel = memo(function MiniAgentPanel({
               <StepRow key={step.id} step={step} />
             ))}
           </ul>
-        </div>
-      )}
+        </div>}
+      </div>
 
       {/* Progress bar at the bottom while running */}
       {running && (

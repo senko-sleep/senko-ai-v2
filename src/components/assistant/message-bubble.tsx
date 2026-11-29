@@ -14,6 +14,9 @@ import { splitChatLayouts } from "@/lib/chat-layout";
 import { ThinkingPanel } from "./thinking-panel";
 import { ChatVideos } from "./chat-videos";
 import { ComicCardView } from "./comic-card";
+import { DiscoveryCardView } from "./discovery-card";
+import type { AgentAction } from "@/lib/agent/task";
+import type { DiscoveryAction } from "@/lib/discovery/types";
 import { SiteEmbedView } from "./site-embed";
 import { SearchResults } from "./search-results";
 import type { Msg } from "./lib";
@@ -115,6 +118,8 @@ export const MessageBubble = memo(function MessageBubble({
   onRunAgent,
   onRunPrompt,
   onSendMessage,
+  onAgentAction,
+  onDiscoveryAction,
   onEdit,
   onBranch,
   followUps,
@@ -128,6 +133,8 @@ export const MessageBubble = memo(function MessageBubble({
   onRunAgent?: (id: string) => void;
   onRunPrompt?: (text: string) => void;
   onSendMessage?: (text: string) => void;
+  onAgentAction?: (action: AgentAction, label: string) => void;
+  onDiscoveryAction?: (action: DiscoveryAction) => void;
   onEdit?: (id: string, newContent: string) => void;
   onBranch?: (id: string) => void;
   followUps?: FollowUpAction[];
@@ -410,7 +417,16 @@ export const MessageBubble = memo(function MessageBubble({
 
         {msg.search?.results.length ? <SearchResults card={msg.search} /> : null}
 
-        {msg.comic ? <ComicCardView card={msg.comic} onSendMessage={streaming ? undefined : onSendMessage} /> : null}
+        {msg.comic ? <ComicCardView card={msg.comic} onSendMessage={streaming ? undefined : onSendMessage} onAgentAction={streaming ? undefined : onAgentAction} /> : null}
+
+        {msg.discovery ? (
+          <DiscoveryCardView
+            card={msg.discovery}
+            disabled={streaming}
+            onAction={streaming ? undefined : onDiscoveryAction}
+            onOpenLive={onOpenLive}
+          />
+        ) : null}
 
         {/* Scraped image strip + "View all images" button — shown for chat-mode image searches */}
         {msg.scrapedImages?.length ? (

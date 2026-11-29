@@ -5,6 +5,7 @@ import type { ImagePart, LlmMessage } from "@/lib/llm";
 import { toolNote } from "./turn-context";
 
 export interface MessageMeta {
+  agentAction?: import("@/lib/agent/task").AgentAction;
   provider?: string;
   providerLabel?: string;
   model?: string;
@@ -27,6 +28,8 @@ export interface MessageMeta {
   videos?: import("@/lib/chat-video").ChatVideo[];
   /** The in-chat comic reader card (site picker, top results, or the reader). */
   comic?: import("@/lib/comics/types").ComicCard;
+  /** Universal in-chat Discovery Agent card (sources, items, picked, or recovery). */
+  discovery?: import("@/lib/discovery/types").DiscoveryCard;
   /** Real web search results shown as a results card. */
   search?: import("@/lib/search/types").SearchCard;
   /** A website embedded live in the reply ("send me an embed of example.com"). */

@@ -11,6 +11,7 @@ import { detectComicRequest, OTHER_SITE, parseSeriesChoice, parseSourceChoice } 
 import { checkAdultImageRequest } from "./adult-guard";
 import { isAdultSite, reachableAdultSources, comicChapters, comicPages, refererFor, searchComics, sourceInfo, sourcesFor } from "./comics";
 import { buildEntityDossier } from "./entity-dossier";
+import type { AgentAction } from "@/lib/agent/task";
 
 type Step = (s: { id: number; label: string; status: "running" | "done" | "error"; detail?: string; url?: string }) => void;
 
@@ -103,11 +104,14 @@ async function sitesFor(adult: boolean, safe: SafeSearch, signal?: AbortSignal) 
 
 async function results(query: string, source: ComicSourceId, safe: SafeSearch, step: Step, signal: AbortSignal | undefined, adult: boolean): Promise<ComicTurn> {
   const info = sourceInfo(source);
-  step({ id: 1, label: `Searching ${info.name} for "${query}"`, status: "running" });
+  const random = query.toLowerCase() === "random";
+  step({ id: 1, label: random ? `Finding a random gallery on ${info.name}` : `Searching ${info.name} for "${query}"`, status: "running" });
   // Adult archives match loosely: search the full name too ("fnf" -> "Friday Night Funkin").
-  let found = isAdultSite(source)
-    ? await searchComics(source, [...(await alsoTry(query, signal, true)).filter((q) => !q.endsWith(" comic")), query], safe, signal, adult)
-    : await searchComics(source, [query], safe, signal, adult);
+  let found = random
+    ? await searchComics(source, [], safe, signal, adult, { relevance: false, random: true })
+    : isAdultSite(source)
+      ? await searchComics(source, [...(await alsoTry(query, signal, true)).filter((q) => !q.endsWith(" comic")), query], safe, signal, adult)
+      : await searchComics(source, [query], safe, signal, adult);
   if (found.length < 20 && !signal?.aborted && !isAdultSite(source)) {
     const more = await searchComics(source, await alsoTry(query, signal), safe, signal, adult).catch(() => []);
     const ids = new Set(found.map((s) => s.id));
@@ -116,7 +120,12 @@ async function results(query: string, source: ComicSourceId, safe: SafeSearch, s
   step({ id: 1, label: `Found ${found.length} on ${info.name}`, status: found.length ? "done" : "error" });
   if (!found.length) {
     const card: ComicCard = { stage: "sources", query, sources: await otherSites(source, adult, safe, signal), adult };
-    return { content: `Nothing for "${query}" on ${info.name}, sorry! Want me to try another site?`, meta: { comic: card } };
+    return { content: random ? `I couldn't find a random gallery on ${info.name}. Want me to try another site?` : `Nothing for "${query}" on ${info.name}, sorry! Want me to try another site?`, meta: { comic: card } };
+  }
+  if (random) {
+    const card: Extract<ComicCard, { stage: "results" }> = { stage: "results", query, source, sourceName: info.name, results: found, adult };
+    const pick = found[Math.floor(Math.random() * found.length)];
+    return reader(card, pick, safe, step, signal);
   }
   const card: ComicCard = { stage: "results", query, source, sourceName: info.name, results: found, adult };
   return {
@@ -158,10 +167,28 @@ async function reader(card: Extract<ComicCard, { stage: "results" }>, pick: Extr
  * Handles this turn if it is part of the reader flow; otherwise returns null and the
  * normal chat reply runs.
  */
-export async function comicTurn(content: string, history: StoredMessage[], safe: SafeSearch, step: Step, signal?: AbortSignal): Promise<ComicTurn | null> {
+export async function comicTurn(content: string, history: StoredMessage[], safe: SafeSearch, step: Step, signal?: AbortSignal, action?: AgentAction): Promise<ComicTurn | null> {
   // "#17 <title>" is a pick from the grid, even when the title has words like "hentai" in it.
   const fresh = /^\s*#\d{1,2}\b/.test(content) ? null : detectComicRequest(content);
   const prev = lastCard(history);
+
+  // Chat controls send stable IDs; their labels are presentation only and never parsed as queries.
+  if (action?.type === "select_source" && prev?.stage === "sources") {
+    const source = prev.sources.find((s) => s.id === action.sourceId)?.id;
+    if (source) return results(prev.query, source, safe, step, signal, !!prev.adult);
+  }
+  if ((action?.type === "select_result" || action?.type === "open_result") && prev?.stage === "results") {
+    const pick = prev.results.find((item) => item.id === action.resultId);
+    if (pick) return reader(prev, pick, safe, step, signal);
+  }
+  if (action?.type === "retry" && prev?.stage === "sources") {
+    const source = action.sourceId ? prev.sources.find((s) => s.id === action.sourceId)?.id : prev.sources[0]?.id;
+    if (source) return results(prev.query, source, safe, step, signal, !!prev.adult);
+  }
+  if (action?.type === "refine_search") {
+    const refined = detectComicRequest(action.query);
+    if (refined) return comicTurn(action.query, history, safe, step, signal);
+  }
 
   if (!fresh && prev?.stage === "sources") {
     const source = parseSourceChoice(content, prev.sources);

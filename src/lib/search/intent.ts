@@ -70,6 +70,8 @@ function countIn(text: string): number | null {
 export function detectSearchRequest(text: string): SearchRequest | null {
   let t = text.trim().replace(/\s+/g, " ");
   if (!t || t.length > 300 || t.includes("\n")) return null;
+  // In-app navigation phrases ("on here", "right here", "in the app") are never literal web searches.
+  if (/^(?:(?:can\s+(?:i|we)\s+)?(?:read|watch|view|open|play|do|see)\s+(?:it|this|that|one)?\s*)?(?:on\s+here|right\s+here|in\s+here|in\s+(?:the\s+)?app|inside\s+(?:the\s+)?app)\s*[.!?]*$/i.test(t)) return null;
   // Multi-step browser jobs ("search flights and book one") belong to the agent.
   if (/\b(?:and\s+then|then\s+(?:open|click|book|buy)|book\s+(?:a|the|it)|buy\s+(?:a|the|it)|log\s*in|sign\s*up|fill\s+(?:out|in)|add\s+to\s+cart|checkout)\b/i.test(t)) return null;
   for (let i = 0; i < 3; i++) t = t.replace(LEAD, "");

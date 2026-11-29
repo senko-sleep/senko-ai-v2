@@ -12,6 +12,9 @@ const FILLER = new RegExp(
     "\\b(?:can|could|would|will)\\s+you\\b",
     "\\bplease\\b|\\bpls\\b|\\bplz\\b",
     "\\b(?:send|show|give|get|find|open|bring|pull\\s+up|load|read)\\b(?:\\s+(?:me|us))?",
+    "\\bfor\\s+(?:me|us)\\b|\\bso\\s+i\\s+can\\b|\\b(?:it|this|that)\\s+here\\b",
+    "\\b(?:on|in|right)\\s+here\\b",
+    "\\bread\\s+(?:it|this|that)\\s+here\\b",
     "\\bi\\s+(?:want|need|wanna)\\b(?:\\s+to\\s+read)?",
     "\\bas\\s+(?:an?\\s+)?(?:embed(?:ded)?|ui|reader|viewer)(?:\\s+(?:ui|reader|viewer))*",
     "\\b(?:in|with)\\s+(?:an?\\s+)?(?:embed(?:ded)?|ui|reader|viewer)(?:\\s+(?:ui|reader|viewer))*",
@@ -57,6 +60,7 @@ function tidy(s: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^(?:the|a|an|some|any)\s+/i, "")
+    .replace(/^(?:about|of|for)\s+/i, "")
     .replace(/\s+(?:for|to|on|in|with|from|of|and)$/i, "")
     .trim();
 }
@@ -66,6 +70,8 @@ export function detectComicRequest(text: string): ComicRequest | null {
   const full = text.trim();
   // Spoken answers belong to the voice path even when discussing a comic.
   if (detectVoiceRequest(full)) return null;
+  // Asking for a hentai website/source belongs to site discovery, not the comic reader.
+  if (/\b(?:hentai|h\s*manga|porn|xxx|nsfw)\s+(?:web\s?)?sites?\b/i.test(full)) return null;
   // Site names first: "e-hentai" is a site, not just porn wording.
   const source = SITE_WORDS.find((s) => s.re.test(full))?.id;
   let raw = full;
@@ -91,7 +97,11 @@ export function detectComicRequest(text: string): ComicRequest | null {
   const namedTitle = new RegExp(`\\b${KIND}\\b\\s+(?:called|named|titled)\\s+`, "i").test(rest);
   if (!namedTitle && /^(?:pick|pic|choose|select)\s+(?:one|it|something|anything)(?:\s+(?:for\s+me|please|pls|and|make\s+it|it|as|to\s+read))*$/i.test(query)) return null;
   // "a hentai website" leaves just the site noun: that's a site request, not a title.
-  query = tidy(query.replace(/\b(?:random|any|good|new)\b|\b(?:web\s?)?sites?\b|\bwebpages?\b/gi, " "));
+  const withoutModifiers = tidy(query.replace(/\b(?:random|any|good|new)\b|\b(?:web\s?)?sites?\b|\bwebpages?\b/gi, " "));
+  // A random-title request has no subject query. Keep that intent so the chosen
+  // archive can provide a safe random/popular gallery instead of searching
+  // leftover phrasing such as "for me so I can read it here".
+  query = withoutModifiers || (explicit || /\brandom\b/i.test(full) ? "random" : "");
   if (!query || query.length < 2 || /^(?:me|a|an|it|one|good|some|new|this|that)$/i.test(query)) return null;
   return explicit ? { query: query.slice(0, 80), source, explicit } : { query: query.slice(0, 80), source };
 }

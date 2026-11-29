@@ -1,6 +1,7 @@
 import type { BrowserCommand } from "@/lib/browser-commands";
 import type { ChatVideo } from "@/lib/chat-video";
 import type { ComicCard } from "@/lib/comics/types";
+import type { DiscoveryCard } from "@/lib/discovery/types";
 import type { SearchCard } from "@/lib/search/types";
 import type { SiteEmbedCard } from "@/lib/embed/types";
 import type { VoiceProgress } from "@/lib/voice/progress";
@@ -51,6 +52,8 @@ export interface Msg {
   videos?: ChatVideo[];
   /** In-chat comic reader card. */
   comic?: ComicCard;
+  /** Universal in-chat Discovery Agent card. */
+  discovery?: DiscoveryCard;
   /** Real web search results. */
   search?: SearchCard;
   /** A website embedded live in the reply. */
@@ -115,6 +118,7 @@ export interface StoredMessage {
     uiImages?: Record<string, string[]>;
     videos?: ChatVideo[];
     comic?: ComicCard;
+    discovery?: DiscoveryCard;
     search?: SearchCard;
     embed?: SiteEmbedCard;
     voice?: VoiceNote;
@@ -138,6 +142,7 @@ export function fromStored(m: StoredMessage): Msg {
     imageIds: m.imageIds,
     videos: meta.videos?.length ? meta.videos : undefined,
     comic: meta.comic,
+    discovery: meta.discovery,
     search: meta.search,
     embed: meta.embed,
     voice: meta.voice?.audioId ? meta.voice : undefined,

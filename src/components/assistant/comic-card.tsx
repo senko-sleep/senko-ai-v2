@@ -1,46 +1,65 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, ChevronLeft, ChevronRight, Columns2, ExternalLink, Maximize2, Minimize2, Rows3, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowRight, BookOpen, ChevronLeft, ChevronRight, Columns2, ExternalLink, Maximize2, Minimize2, Rows3, ZoomIn, ZoomOut } from "lucide-react";
 import { comicImageUrl, comicReferer, type ComicCard as Card, type ComicChapter, type ComicPage } from "@/lib/comics/types";
+import type { AgentAction } from "@/lib/agent/task";
 
 type ReaderCard = Extract<Card, { stage: "reader" }>;
 
-function SourcePicker({ card, onPick }: { card: Extract<Card, { stage: "sources" }>; onPick?: (text: string) => void }) {
+function SourcePicker({ card, onPick, onAction }: { card: Extract<Card, { stage: "sources" }>; onPick?: (text: string) => void; onAction?: (action: AgentAction, label: string) => void }) {
   return (
-    <div className="grid w-full max-w-[640px] gap-2 sm:grid-cols-2">
+    <section aria-label="Choose a source" className="w-full max-w-[680px]">
+      <div className="mb-2 flex items-baseline justify-between gap-3">
+        <p className="text-[12px] font-medium text-[var(--sk-text)]">Choose a source</p>
+        <p className="text-[11px] text-[var(--sk-muted)]">Your search continues when you choose</p>
+      </div>
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 17rem), 1fr))" }}>
       {card.sources.map((s, i) => (
         <button
           key={s.id}
           type="button"
-          disabled={!onPick}
-          onClick={() => onPick?.(s.name)}
-          className="flex flex-col items-start gap-1 rounded-xl border border-[var(--sk-line)] bg-[var(--sk-surface,transparent)] p-3 text-left transition hover:border-[var(--sk-accent)] disabled:opacity-60"
+          disabled={!onAction && !onPick}
+          onClick={() => onAction ? onAction({ type: "select_source", sourceId: s.id }, s.name) : onPick?.(s.name)}
+          aria-label={`Option ${i + 1}: ${s.name}${s.adult ? ", adult, 18 plus" : ""}. ${s.blurb}`}
+          className="group flex min-w-0 items-center gap-3 rounded-lg bg-white/[0.025] p-2.5 text-left ring-1 ring-inset ring-white/[0.06] transition hover:bg-white/[0.05] hover:ring-[var(--sk-accent-line)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sk-accent)] disabled:opacity-60"
         >
-          <span className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--sk-text)]">
-            <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--sk-accent)] text-[11px] text-white">{i + 1}</span>
-            {s.name}
-            {s.adult && <span className="rounded-full bg-[var(--sk-danger,#c33)] px-1.5 text-[10px] font-semibold text-white">18+</span>}
+          <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-[var(--sk-accent)]/10 text-[12px] font-semibold text-[var(--sk-accent-ink,var(--sk-accent))] ring-1 ring-inset ring-[var(--sk-accent-line)] transition group-hover:bg-[var(--sk-accent)]/15">{s.name.slice(0, 1).toUpperCase()}</span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-2 text-[13px] font-semibold text-[var(--sk-text)]">
+              <span className="truncate">{s.name}</span>
+              {s.adult && <span className="shrink-0 text-[10px] font-medium text-[var(--sk-danger,#e77)]">18+</span>}
+            </span>
+            <span className="mt-0.5 block line-clamp-1 text-[12px] leading-snug text-[var(--sk-muted)]">{s.blurb}</span>
           </span>
-          <span className="text-[12px] leading-snug text-[var(--sk-muted)]">{s.blurb}</span>
+          <ArrowRight size={14} className="shrink-0 text-[var(--sk-faint)] transition group-hover:translate-x-0.5 group-hover:text-[var(--sk-accent-ink)]" aria-hidden />
         </button>
       ))}
-    </div>
+      </div>
+    </section>
   );
 }
 
-function ResultGrid({ card, onPick }: { card: Extract<Card, { stage: "results" }>; onPick?: (text: string) => void }) {
+function ResultGrid({ card, onPick, onAction }: { card: Extract<Card, { stage: "results" }>; onPick?: (text: string) => void; onAction?: (action: AgentAction, label: string) => void }) {
   const referer = comicReferer(card.source);
   return (
-    <div className="grid w-full max-w-[760px] grid-cols-2 gap-2.5 sm:grid-cols-4">
+    <section aria-label={`Results from ${card.sourceName}`} className="w-full max-w-[780px]">
+      <div className="mb-2 flex items-center gap-2 text-[11px] text-[var(--sk-muted)]">
+        <span className="h-1.5 w-1.5 rounded-full bg-[var(--sk-accent)]" aria-hidden="true" />
+        <span>From {card.sourceName}</span>
+        <span aria-hidden="true">·</span>
+        <span>{card.results.length} results</span>
+      </div>
+      <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr))" }}>
       {card.results.map((s, i) => (
         <button
           key={s.id}
           type="button"
-          disabled={!onPick}
-          onClick={() => onPick?.(`#${i + 1} ${s.title}`)}
+          disabled={!onAction && !onPick}
+          onClick={() => onAction ? onAction({ type: "select_result", resultId: s.id }, s.title) : onPick?.(`#${i + 1} ${s.title}`)}
           title={s.description || s.title}
-          className="group flex flex-col overflow-hidden rounded-xl border border-[var(--sk-line)] text-left transition hover:border-[var(--sk-accent)] disabled:opacity-70"
+          aria-label={`Open ${s.title}${s.author ? ` by ${s.author}` : ""}${s.stat ? `, ${s.stat}` : ""}`}
+          className="group flex min-w-0 flex-col overflow-hidden rounded-lg bg-white/[0.025] text-left ring-1 ring-inset ring-white/[0.06] transition hover:bg-white/[0.05] hover:ring-[var(--sk-accent-line)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sk-accent)] disabled:opacity-70"
         >
           <div className="relative aspect-[3/4] w-full overflow-hidden bg-black/20">
             {s.cover ? (
@@ -49,16 +68,19 @@ function ResultGrid({ card, onPick }: { card: Extract<Card, { stage: "results" }
             ) : (
               <BookOpen className="absolute inset-0 m-auto text-[var(--sk-muted)]" size={28} aria-hidden />
             )}
-            <span className="absolute left-1.5 top-1.5 rounded-full bg-black/70 px-1.5 text-[11px] font-semibold text-white">#{i + 1}</span>
-            {s.mature && !card.adult && <span className="absolute right-1.5 top-1.5 rounded-full bg-[var(--sk-danger,#c33)] px-1.5 text-[10px] font-semibold text-white">Mature</span>}
+            {s.mature && !card.adult && <span className="absolute right-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-medium text-white">Mature</span>}
           </div>
-          <div className="flex min-w-0 flex-col gap-0.5 p-2">
-            <span className="line-clamp-2 text-[12.5px] font-medium leading-snug text-[var(--sk-text)]">{s.title}</span>
-            <span className="truncate text-[11px] text-[var(--sk-muted)]">{[s.author, s.stat].filter(Boolean).join(" · ")}</span>
+          <div className="flex min-w-0 items-start gap-2 px-2 py-2.5">
+            <span className="min-w-0 flex-1">
+              <span className="line-clamp-2 text-[12.5px] font-medium leading-snug text-[var(--sk-text)]">{s.title}</span>
+              {(s.author || s.stat) && <span className="mt-0.5 block truncate text-[12px] text-[var(--sk-muted)]">{[s.author, s.stat].filter(Boolean).join(" · ")}</span>}
+            </span>
+            <ArrowRight size={14} className="mt-0.5 shrink-0 text-[var(--sk-faint)] transition group-hover:translate-x-0.5 group-hover:text-[var(--sk-accent-ink)]" aria-hidden />
           </div>
         </button>
       ))}
-    </div>
+      </div>
+    </section>
   );
 }
 
@@ -286,8 +308,8 @@ function Reader({ card }: { card: ReaderCard }) {
 }
 
 /** The in-chat comic flow: site picker, top results, then the reader. */
-export function ComicCardView({ card, onSendMessage }: { card: Card; onSendMessage?: (text: string) => void }) {
-  if (card.stage === "sources") return <SourcePicker card={card} onPick={onSendMessage} />;
-  if (card.stage === "results") return <ResultGrid card={card} onPick={onSendMessage} />;
+export function ComicCardView({ card, onSendMessage, onAgentAction }: { card: Card; onSendMessage?: (text: string) => void; onAgentAction?: (action: AgentAction, label: string) => void }) {
+  if (card.stage === "sources") return <SourcePicker card={card} onPick={onSendMessage} onAction={onAgentAction} />;
+  if (card.stage === "results") return <ResultGrid card={card} onPick={onSendMessage} onAction={onAgentAction} />;
   return <Reader card={card} />;
 }

@@ -1,6 +1,12 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import "./senko.css";
+import "@/components/assistant/thinking-panel.css";
+import "@/components/assistant/chat-composition.css";
+import "@/components/ui-renderer/dynamic-ui-theme.css";
+import "leaflet/dist/leaflet.css";
+import "@/components/ui-renderer/place-map.css";
+import "@/components/ui-renderer/profile-widget.css";
 
 // Apply the saved theme before first paint, so there's no flash of the wrong one.
 const THEME_SCRIPT = `try{var t=localStorage.getItem("senko.theme");document.documentElement.dataset.theme=(t==="light"||t==="system")?t:"dark"}catch(e){}`;

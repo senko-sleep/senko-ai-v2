@@ -64,6 +64,9 @@ describe("Universal UI composition", () => {
     expect(classifyYouTubeIntent("most viewed youtube videos of all time").intent).toBe("all_time_most_viewed");
     expect(classifyYouTubeIntent("most liked youtube videos").intent).toBe("most_liked");
     expect(classifyYouTubeIntent("top youtube gaming videos").intent).toBe("category_specific");
+    const mukbang = classifyYouTubeIntent("number 1 mukbang video on the planet, must have more than 1 million likes");
+    expect(mukbang.isYouTubeQuery).toBe(true);
+    expect(mukbang.searchQuery).toBe("mukbang");
     expect(classifyYouTubeIntent("Hello, how are you?").isYouTubeQuery).toBe(false);
   });
 

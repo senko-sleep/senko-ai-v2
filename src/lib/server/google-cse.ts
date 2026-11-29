@@ -10,7 +10,8 @@ export interface CseItem {
   image?: { contextLink?: string; width?: number; height?: number };
 }
 
-const usedUp = new Map<string, number>();
+const quotaState = globalThis as typeof globalThis & { __senkoGoogleCseUsedUp?: Map<string, number> };
+const usedUp = quotaState.__senkoGoogleCseUsedUp ??= new Map<string, number>();
 
 export function cseKeys(): string[] {
   const env = process.env;
@@ -56,6 +57,15 @@ function isQuotaError(status: number, body: string): boolean {
   return status === 429 || (status === 403 && /quota|dailyLimit|rateLimit|billing/i.test(body));
 }
 
+function markQuotaExhausted(key: string): { newlyExhausted: boolean; wait: number } {
+  const now = Date.now();
+  const previous = usedUp.get(key) ?? 0;
+  const newlyExhausted = previous <= now;
+  const wait = msUntilPacificMidnight();
+  usedUp.set(key, Math.max(previous, now + wait));
+  return { newlyExhausted, wait };
+}
+
 /** One page (up to 10 results) of image search. Rotates keys on quota errors; [] when all are used up. */
 export async function cseImageSearch(query: string, opts: { start?: number; safe?: "off" | "active"; signal?: AbortSignal } = {}): Promise<CseItem[]> {
   const cx = cseEngineId();
@@ -66,9 +76,10 @@ export async function cseImageSearch(query: string, opts: { start?: number; safe
     if (res.ok) return ((await res.json()) as { items?: CseItem[] }).items || [];
     const body = await res.text();
     if (isQuotaError(res.status, body)) {
-      const wait = msUntilPacificMidnight();
-      usedUp.set(key, Date.now() + wait);
-      console.warn(`[images] Google search key …${key.slice(-4)} is out of quota for today; ${available().length} key(s) left (resets in ${Math.round(wait / 3_600_000)}h)`);
+      const { newlyExhausted, wait } = markQuotaExhausted(key);
+      if (newlyExhausted) {
+        console.warn(`[images] Google search key …${key.slice(-4)} is out of quota for today; ${available().length} key(s) left (resets in ${Math.round(wait / 3_600_000)}h)`);
+      }
       continue;
     }
     throw new Error(`Google Programmable Search ${res.status}: ${body.slice(0, 200)}`);
@@ -92,7 +103,7 @@ export async function cseWebSearch(query: string, opts: { start?: number; safe?:
     if (res.ok) return ((await res.json()) as { items?: CseWebItem[] }).items || [];
     const body = await res.text();
     if (isQuotaError(res.status, body)) {
-      usedUp.set(key, Date.now() + msUntilPacificMidnight());
+      markQuotaExhausted(key);
       continue;
     }
     throw new Error(`Google Programmable Search ${res.status}: ${body.slice(0, 200)}`);

@@ -6,9 +6,18 @@ const STOP_WORDS = new Set(["a", "an", "the", "of", "for", "with", "and", "or", 
 
 const tokens = (text: string) => text.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, " ").split(" ").filter(Boolean);
 
+/** Small English plural normalizer for matching search terms to image metadata. */
+function singular(token: string): string {
+  if (/vies$/.test(token)) return token.slice(0, -1);
+  if (token.length > 4 && /[^aeiou]ies$/.test(token)) return token.slice(0, -3) + "y";
+  if (token.length > 4 && /(?:ches|shes|xes|zes|sses)$/.test(token)) return token.slice(0, -2);
+  if (token.length > 3 && /s$/.test(token) && !/(?:ss|us|is)$/.test(token)) return token.slice(0, -1);
+  return token;
+}
+
 /** Search terms a candidate must mention. Plural and singular forms count as the same word. */
 function queryTerms(query: string): string[] {
-  return [...new Set(tokens(query).filter((t) => !STOP_WORDS.has(t)).map((t) => t.replace(/s$/, "")))];
+  return [...new Set(tokens(query).filter((t) => !STOP_WORDS.has(t)).map(singular))];
 }
 
 /**
@@ -20,8 +29,8 @@ export function rankGridImages(images: GridImage[], query: string): GridImage[] 
   if (!terms.length) return [];
   return images
     .map((image, index) => {
-      const haystack = tokens(`${image.alt} ${image.url} ${image.source}`).map((t) => t.replace(/s$/, ""));
-      const inTitle = tokens(image.alt).map((t) => t.replace(/s$/, ""));
+      const haystack = tokens(`${image.alt} ${image.url} ${image.source}`).map(singular);
+      const inTitle = tokens(image.alt).map(singular);
       const matched = terms.filter((t) => haystack.some((h) => h === t || (t.length >= 5 && h.includes(t)))).length;
       const titled = terms.filter((t) => inTitle.includes(t)).length;
       return { image, index, matched, titled };

@@ -6,6 +6,11 @@
 .sk-chat-column > .sk-chat-piece { width: 100%; }
 .sk-chat-grid { display: grid; grid-template-columns: repeat(var(--chat-columns, 2), minmax(0, 1fr)); }
 .sk-chat-grid > .sk-chat-piece { grid-column: span min(var(--chat-span, 1), var(--chat-columns, 2)); }
+.sk-chat-image-stack { display: flex; flex-direction: column; width: 100%; }
+.sk-chat-image-row { display: flex; align-items: flex-start; width: 100%; }
+.sk-chat-image-row > .sk-chat-piece { flex: var(--chat-weight, 1) 1 0%; min-width: 0; }
+.sk-chat-masonry { display: flex; align-items: flex-start; width: 100%; }
+.sk-chat-masonry-col { display: flex; flex-direction: column; flex: 1 1 0%; min-width: 0; }
 @container (max-width: 480px) {
   .sk-chat-row { flex-direction: column; }
   .sk-chat-row > .sk-chat-piece { width: 100%; flex-basis: auto; }

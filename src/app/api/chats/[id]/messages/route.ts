@@ -4,10 +4,38 @@ import { errorResponse, HttpError, identify } from "@/lib/server/identity";
 import { reply } from "@/lib/server/reply";
 import { detectVoiceRequest, requestedVoiceSeconds, suggestedVoiceSeconds } from "@/lib/voice/intent";
 import { validateVoiceInput } from "@/lib/server/voice-policy";
+import type { AgentAction } from "@/lib/agent/task";
+import type { DiscoveryAction } from "@/lib/discovery/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
+
+function parseDiscoveryAction(value: unknown): DiscoveryAction | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const a = value as Record<string, unknown>;
+  const taskId = typeof a.taskId === "string" ? a.taskId.slice(0, 120) : "";
+  const label = typeof a.label === "string" ? a.label.slice(0, 200) : "";
+  if (!taskId || !label) return undefined;
+  if (a.type === "select_source" && typeof a.siteId === "string") return { type: "select_source", taskId, siteId: a.siteId.slice(0, 120), label };
+  if (a.type === "select_item" && typeof a.itemId === "string") return { type: "select_item", taskId, itemId: a.itemId.slice(0, 120), label };
+  if (a.type === "auto_pick") return { type: "auto_pick", taskId, label };
+  if (a.type === "open_in_app" && typeof a.url === "string" && typeof a.title === "string") return { type: "open_in_app", taskId, url: a.url.slice(0, 1000), title: a.title.slice(0, 200), label };
+  if (a.type === "switch_source") return { type: "switch_source", taskId, label };
+  if (a.type === "show_alternatives") return { type: "show_alternatives", taskId, label };
+  if (a.type === "retry_discovery") return { type: "retry_discovery", taskId, refinedQuery: typeof a.refinedQuery === "string" ? a.refinedQuery.slice(0, 200) : undefined, label };
+  return undefined;
+}
+
+function parseAgentAction(value: unknown): AgentAction | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const action = value as Record<string, unknown>;
+  if (action.type === "select_source" && typeof action.sourceId === "string") return { type: "select_source", sourceId: action.sourceId.slice(0, 120) };
+  if ((action.type === "select_result" || action.type === "open_result") && typeof action.resultId === "string") return { type: action.type, resultId: action.resultId.slice(0, 300) };
+  if (action.type === "retry") return { type: "retry", sourceId: typeof action.sourceId === "string" ? action.sourceId.slice(0, 120) : undefined };
+  if (action.type === "refine_search" && typeof action.query === "string") return { type: "refine_search", query: action.query.slice(0, 500) };
+  return undefined;
+}
 
 /**
  * POST { content, imageIds?, provider?, record?, truncateFrom? }
@@ -28,6 +56,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     voiceDurationSeconds?: number;
     record?: { content: string; actions?: { url: string; label: string }[] };
     truncateFrom?: TruncateTarget;
+    agentAction?: unknown;
+    discoveryAction?: unknown;
   };
   try {
     who = await identify(req);
@@ -85,10 +115,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           ownerId: who.ownerId,
           chatId,
           content,
+          agentAction: parseAgentAction(body.agentAction),
           voiceDurationSeconds: voiceDuration,
           imageIds,
           provider: body.provider,
           timeZone: typeof body.timeZone === "string" ? body.timeZone.slice(0, 64) : undefined,
+          discoveryAction: parseDiscoveryAction(body.discoveryAction),
           signal: ctl.signal,
           onStart: (info) => send({ type: "start", ...info }),
           onDelta: (text) => send({ type: "delta", text }),

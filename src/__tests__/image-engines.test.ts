@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { googleImagesConfigured, searchMultiEngineImages, type ScrapedImage } from "@/lib/server/images";
 import { relevantImageCandidates } from "@/lib/server/gallery-images";
+import { resetCseQuota } from "@/lib/server/google-cse";
 
 const ENV = { ...process.env };
-afterEach(() => { process.env = { ...ENV }; vi.unstubAllGlobals(); });
+afterEach(() => { process.env = { ...ENV }; vi.unstubAllGlobals(); resetCseQuota(); });
 
 describe("Google Images engine (Programmable Search JSON API)", () => {
   it("is off until a key and search engine id are configured", () => {
@@ -33,6 +34,22 @@ describe("Google Images engine (Programmable Search JSON API)", () => {
     expect(res.images).toHaveLength(30);
     expect(res.stats.google).toBe(30);
     expect(res.images[0]).toMatchObject({ url: "https://img.example.com/anya-1.jpg", source: "https://example.com/page-1", engine: "google" });
+  });
+
+  it("uses only enough API pages for the requested batch size", async () => {
+    process.env.GOOGLE_CSE_KEY = "test-key";
+    process.env.GOOGLE_CSE_ID = "test-cx";
+    process.env.SENKO_DISABLE_IMAGE_ENGINES = "bing,ddg,wallhaven,booru,gallery,reddit,wikimedia,openverse,proxy";
+    delete process.env.SEARCH_API_URL;
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(String(url));
+      const start = Number(new URL(url).searchParams.get("start"));
+      return new Response(JSON.stringify({ items: Array.from({ length: 10 }, (_, i) => ({ link: `https://img.example.com/${start + i}.jpg` })) }), { status: 200 });
+    }));
+    const res = await searchMultiEngineImages("Anya Forger", 1, 20);
+    expect(calls).toHaveLength(2);
+    expect(res.images).toHaveLength(20);
   });
 
   it("an engine outage leaves the others working", async () => {

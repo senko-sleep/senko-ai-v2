@@ -116,7 +116,10 @@ export function classifyYouTubeIntent(userText: string): {
   searchQuery?: string;
 } {
   const lower = userText.toLowerCase();
-  if (!/\b(youtube|yt\s+video|trending\s+video|most\s+viewed\s+video|popular\s+video)\b/i.test(lower)) {
+  const explicitYouTube = /\b(youtube|yt\s+video|trending\s+video|most\s+viewed\s+video|popular\s+video)\b/i.test(lower);
+  const popularityRequest = /\b(?:number\s*1|#\s*1|top|best|most[- ]liked|most[- ]viewed|popular|million\s+likes|likes?\s+(?:over|above|more\s+than))\b/i.test(lower)
+    && /\b(?:videos?|clips?)\b/i.test(lower);
+  if (!explicitYouTube && !popularityRequest) {
     return { isYouTubeQuery: false, intent: "trending_now", label: "" };
   }
 
@@ -143,6 +146,19 @@ export function classifyYouTubeIntent(userText: string): {
       label: `Popular YouTube Videos — ${cat.charAt(0).toUpperCase() + cat.slice(1)}`,
       searchQuery: `${cat} trending popular videos`,
     };
+  }
+  // A user can ask for a popular video without naming YouTube or one of the
+  // built-in categories (for example, "number 1 mukbang video"). Search the
+  // actual topic instead of letting the model invent a specific recommendation.
+  if (!explicitYouTube && popularityRequest) {
+    const beforeVideo = lower.split(/\b(?:videos?|clips?)\b/i, 1)[0] || "";
+    const topic = beforeVideo
+      .replace(/\b(?:number\s*\d+|#\s*\d+|top|best|most[- ]liked|most[- ]viewed|popular|the|a|an|find|show|give|me|what|is|on|of|for|about|youtube)\b/gi, " ")
+      .replace(/\s+/g, " ").trim()
+      || lower.replace(/\b(?:number\s*\d+|#\s*\d+|top|best|most[- ]liked|most[- ]viewed|popular|youtube|videos?|clips?|with\s+over|over|above|more\s+than|at\s+least|\d+(?:\.\d+)?\s*(?:million|m|k)?\s+likes?)\b/gi, " ").replace(/\s+/g, " ").trim();
+    const searchQuery = topic || lower.replace(/\b(?:youtube|videos?|clips?)\b/gi, " ").trim();
+    const label = `${popularityRequest ? "Popular YouTube Videos" : "YouTube Search"} — ${searchQuery}`;
+    return { isYouTubeQuery: true, intent: "category_specific", label, searchQuery };
   }
   if (/\b(this\s+week|this\s+month|this\s+year|recently|recent)\b/i.test(lower)) {
     return {
@@ -248,7 +264,7 @@ export async function gatherLiveGroundingNote(
     const outcome = await searchYouTube(
       {
         query: yt.searchQuery ?? "trending videos right now",
-        sort: "relevance",
+        sort: yt.intent === "category_specific" ? "views" : "relevance",
         limit: 8,
       },
       { signal, verify: verifyYouTubeVideo }
@@ -258,7 +274,7 @@ export async function gatherLiveGroundingNote(
       step(`Found ${outcome.results.length} verified videos`, "done", outcome.source);
       return (
         `\n\n[LIVE YOUTUBE DATA RETRIEVED — ${yt.label}]\n` +
-        `Interpretation detected: "${yt.label}". Source: ${outcome.source}. Render a \`video_grid\` component with \`dataStatus: "live"\` and \`interpretation: "${yt.label}"\` using these real retrieved videos (preserve their exact videoId, title, channel, and url; never invent statistics):\n` +
+        `Interpretation detected: "${yt.label}". Source: ${outcome.source}. Render a \`video_grid\` component with \`dataStatus: "live"\` and \`interpretation: "${yt.label}"\` using these real retrieved videos (preserve their exact videoId, title, channel, and url; never invent statistics). Search results do not provide reliable like counts, so do not claim a video meets a requested like threshold or call one the definitive #1; say briefly that likes could not be verified. Keep prose focused on the user's topic and these results; don't add unsupported creator anecdotes, video details, or superlatives.\n` +
         JSON.stringify(outcome.results, null, 2)
       );
     }

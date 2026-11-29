@@ -42,6 +42,14 @@ describe("Google search key rotation", () => {
     expect(cseAvailable()).toBe(false);
   });
 
+  it("logs quota exhaustion once per key when image queries fail concurrently", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("Quota exceeded", { status: 429 })));
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await Promise.all([cseImageSearch("fox one"), cseImageSearch("fox two")]);
+    expect(warning).toHaveBeenCalledTimes(3);
+    expect(cseAvailable()).toBe(false);
+  });
+
   it("waits until midnight Pacific", () => {
     // 2026-11-09 23:00 Pacific (PST, UTC-8) → 1 hour left.
     expect(msUntilPacificMidnight(new Date("2026-11-10T07:00:00Z"))).toBe(3_600_000);

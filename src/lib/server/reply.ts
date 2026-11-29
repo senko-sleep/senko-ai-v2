@@ -14,7 +14,7 @@ import { ADULT_IMAGE_QUERY, detectCollageRequest, detectImageIntentQuery, extrac
 import { gatherLiveGroundingNote, gatherEntityGroundingNote, extractEntityQuery } from "./grounding";
 import { sanitizeYouTubeInReply, verifyYouTubeVideo } from "./youtube";
 import { onlyReachableImages, verifyGalleryImages } from "./gallery-images";
-import { hasChatLayoutImages, splitChatLayouts } from "@/lib/chat-layout";
+import { buildFallbackImageLayout, hasChatLayoutImages, injectFallbackChatLayout, splitChatLayouts } from "@/lib/chat-layout";
 import { lastSubject, resolveSubject } from "./subject-context";
 import { checkAdultImageRequest } from "./adult-guard";
 import { personalityFor, safeSearchFor } from "./persona";
@@ -22,9 +22,12 @@ import { geocode, PLACES_NOTE, singlePlaceQuery, wantsPlaces } from "./geocode";
 import { discussionSubject, subjectSearchQuery, visualAnswerNote } from "./visual-intent";
 import { wantsDeepThinking } from "./reply-depth";
 import { comicTurn } from "./comic-reply";
+import { discoveryTurn } from "./discovery-reply";
+import type { DiscoveryAction } from "@/lib/discovery/types";
 import { searchTurn } from "./search-reply";
 import { embedTurn, runEmbedTurn } from "./embed-reply";
 import { followContext } from "./turn-context";
+import type { AgentAction } from "@/lib/agent/task";
 import { detectVoiceRequest, suggestedVoiceSeconds, VOICE_REPLY_NOTE } from "@/lib/voice/intent";
 import type { VoiceProgress } from "@/lib/voice/progress";
 import { prepareSpokenReply } from "@/lib/voice/reply";
@@ -52,6 +55,8 @@ export interface ReplyOptions {
   ownerId: string;
   chatId: string;
   content: string;
+  agentAction?: AgentAction;
+  discoveryAction?: DiscoveryAction;
   voiceDurationSeconds?: number;
   imageIds?: string[];
   provider?: string;
@@ -194,7 +199,7 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
   const trace = traceReply(opts);
   // Steps and thoughts go to the browser and into the saved message.
   const o: ReplyOptions = { ...opts, voiceDurationSeconds: opts.voiceDurationSeconds ?? suggestedVoiceSeconds(opts.content), onMiniAgentStep: trace.step, onThought: trace.thought };
-  const userMessageId = await addMessage(o.chatId, "user", o.content, o.imageIds || []);
+  const userMessageId = await addMessage(o.chatId, "user", o.content, o.imageIds || [], o.agentAction ? { agentAction: o.agentAction } : {});
   await maybeTitle(o.chatId, o.content || "Image", o.provider);
   const assistantMessageId = newId("m_");
 
@@ -235,15 +240,29 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
     // "send me an embed of example.com" / "embed the new sml video": find the page, embed it live.
     // Follow-ups are read against what the chat just did: "now a random hentai website" after an
     // embed is another embed, "embed the 2nd one" points at a result already on screen.
-    let turn: { content: string; meta: MessageMeta } | null = await embedTurn(o.content, {
-      safe,
-      step: o.onMiniAgentStep!,
-      signal: o.signal,
-      chatId: o.chatId,
-      ownerId: o.ownerId,
-      follow: followContext(storedHistory.slice(0, -1)),
-    }).catch(fail("embed that"));
-    if (!turn) turn = await comicTurn(o.content, storedHistory.slice(0, -1), safe, o.onMiniAgentStep!, o.signal).catch(fail("load that from the site"));
+    let turn: { content: string; meta: MessageMeta } | null = o.discoveryAction
+      ? await discoveryTurn(o.content, storedHistory.slice(0, -1), safe, o.onMiniAgentStep!, {
+          chatId: o.chatId,
+          provider: o.provider,
+          signal: o.signal,
+          agentAction: o.discoveryAction,
+        }).catch(fail("continue that discovery task"))
+      : await embedTurn(o.content, {
+          safe,
+          step: o.onMiniAgentStep!,
+          signal: o.signal,
+          chatId: o.chatId,
+          ownerId: o.ownerId,
+          follow: followContext(storedHistory.slice(0, -1)),
+        }).catch(fail("embed that"));
+    if (!turn) {
+      turn = await discoveryTurn(o.content, storedHistory.slice(0, -1), safe, o.onMiniAgentStep!, {
+        chatId: o.chatId,
+        provider: o.provider,
+        signal: o.signal,
+      }).catch(fail("run discovery"));
+    }
+    if (!turn) turn = await comicTurn(o.content, storedHistory.slice(0, -1), safe, o.onMiniAgentStep!, o.signal, o.agentAction).catch(fail("load that from the site"));
     if (!turn) turn = await searchTurn(o.content, safe, o.onMiniAgentStep!, { chatId: o.chatId, signal: o.signal }).catch(fail("finish the search"));
     if (turn) {
       o.onStart?.({ userMessageId, assistantMessageId });
@@ -512,19 +531,29 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
     if (imageQuery && !hasChatLayoutImages(splitChatLayouts(text))) {
       const correction = `The image-search reply is missing its visual composition. Rewrite it to follow the user's complete request, with at least one valid \u0060\u0060\u0060chat-layout JSON block containing relevant image nodes. Choose a fresh arrangement and concise subject-only imageQuery fallbacks from the user's request. Preserve useful facts and text from the draft.\n\nDRAFT:\n${text}`;
       o.onMiniAgentStep?.({ id: WRITE_STEP + 1, label: "Designing the image layout", status: "running" });
-      const repaired = await openStream([...messages, { role: "assistant", content: text }, { role: "user", content: correction }], {
-        provider: o.provider, signal: o.signal, simulateFail: o.simulateFail,
-        compactSystem: `${compactSystem}\n\n${pageNote}`, thinking: "low", maxTokens: 6000,
-      });
       let composed = "";
-      for await (const chunk of repaired.stream) composed += chunk;
+      let repairedMeta: { provider?: string; providerLabel?: string; model?: string } | null = null;
+      try {
+        const repaired = await openStream([...messages, { role: "assistant", content: text }, { role: "user", content: correction }], {
+          provider: o.provider, signal: o.signal, simulateFail: o.simulateFail,
+          compactSystem: `${compactSystem}\n\n${pageNote}`, thinking: "low", maxTokens: 6000,
+        });
+        repairedMeta = { provider: repaired.provider, providerLabel: repaired.providerLabel, model: repaired.model };
+        for await (const chunk of repaired.stream) composed += chunk;
+      } catch {
+        // Fall through to deterministic image grid fallback if the repair request fails.
+      }
       if (hasChatLayoutImages(splitChatLayouts(composed))) {
         text = composed;
-        Object.assign(meta, { provider: repaired.provider, providerLabel: repaired.providerLabel, model: repaired.model });
+        if (repairedMeta) Object.assign(meta, repairedMeta);
         o.onPreview?.(text);
         o.onMiniAgentStep?.({ id: WRITE_STEP + 1, label: "Designed the image layout", status: "done" });
       } else {
-        o.onMiniAgentStep?.({ id: WRITE_STEP + 1, label: "Could not compose image layout", status: "error", detail: "The model did not return a valid image layout." });
+        const fetched = imagesJob ? await imagesJob.catch(() => []) : [];
+        const fallbackNode = buildFallbackImageLayout(imageQuery, fetched);
+        text = injectFallbackChatLayout(text, fallbackNode);
+        o.onPreview?.(text);
+        o.onMiniAgentStep?.({ id: WRITE_STEP + 1, label: "Designed the image layout", status: "done", detail: "Arranged fetched images automatically" });
       }
     }
     if (!text.trim()) throw new Error("The AI returned an empty reply. Try again.");

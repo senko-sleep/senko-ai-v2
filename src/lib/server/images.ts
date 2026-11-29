@@ -268,8 +268,8 @@ export function googleImagesConfigured(): boolean {
 }
 
 /** Google Images: the official API with our keys, then the agent's real Chrome when the keys are out of quota. */
-async function fetchGoogleImages(query: string, page: number, safe: SafeSearch = "off", signal?: AbortSignal): Promise<ScrapedImage[]> {
-  const viaApi = cseAvailable() ? await fetchGoogleImagesApi(query, page, safe) : [];
+async function fetchGoogleImages(query: string, page: number, safe: SafeSearch = "off", signal?: AbortSignal, limit = IMAGES_BATCH_SIZE): Promise<ScrapedImage[]> {
+  const viaApi = cseAvailable() ? await fetchGoogleImagesApi(query, page, safe, limit) : [];
   if (viaApi.length || page > 1 || !browserImagesEnabled()) return viaApi;
   const results: ScrapedImage[] = [];
   const seen = new Set<string>();
@@ -279,11 +279,15 @@ async function fetchGoogleImages(query: string, page: number, safe: SafeSearch =
   return results;
 }
 
-async function fetchGoogleImagesApi(query: string, page: number, safe: SafeSearch = "off"): Promise<ScrapedImage[]> {
+async function fetchGoogleImagesApi(query: string, page: number, safe: SafeSearch = "off", limit = IMAGES_BATCH_SIZE): Promise<ScrapedImage[]> {
   const results: ScrapedImage[] = [];
   const seen = new Set<string>();
-  // Pages 1-3 → result offsets 1, 11, 21 (the API caps start at 91).
-  const starts = [0, 1, 2].map((i) => Math.min(91, (page - 1) * 30 + i * 10 + 1));
+  // The API returns at most 10 per request. Fetch only enough to meet this
+  // search batch's cap instead of spending three daily quota units every time.
+  // Pages 1-3 → result offsets 1/11/21, 31/41/51 and 61/71/81 (start caps at 91).
+  if (page > 3 || limit <= 0) return results;
+  const requestCount = Math.min(3, Math.ceil(limit / 10));
+  const starts = Array.from({ length: requestCount }, (_, i) => (page - 1) * 30 + i * 10 + 1);
   const level = safe === "off" ? "off" : "active";
   // One page first: if every key is out of quota, don't spend two more requests finding out.
   const first = await cseImageSearch(query, { start: starts[0], safe: level }).catch((e) => { console.warn(`[images] ${e instanceof Error ? e.message : e}`); return []; });
@@ -824,7 +828,7 @@ export async function searchMultiEngineImages(
   const disabled = new Set((process.env.SENKO_DISABLE_IMAGE_ENGINES || "").toLowerCase().split(/[,\s]+/).filter(Boolean));
   const engine = (name: string, job: () => Promise<ScrapedImage[]>) => (disabled.has(name) ? Promise.resolve([]) : job());
   const jobs = [
-    engine("google", () => fetchGoogleImages(query, page, safe, signal)),
+    engine("google", () => fetchGoogleImages(query, page, safe, signal, limit)),
     engine("bing", () => fetchBingImages(pagedQuery, page, safe)),
     engine("ddg", () => fetchDDGImages(pagedQuery, page)),
     engine("wallhaven", () => fetchWallhavenImages(query, page, nsfw)),

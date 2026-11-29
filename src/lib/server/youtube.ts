@@ -262,6 +262,17 @@ export async function sanitizeYouTubeInReply(
         kept.push(entry);
       }
       out.videos = kept;
+      // The UI schema rejects an empty video_grid. If every suggested video was
+      // dead, replace the now-empty grid with a useful status card instead of
+      // leaving invalid JSON for the chat renderer to turn into a generic error.
+      if (kept.length === 0 && /^(?:video_grid|video_list|youtube_grid|youtube_feed|video_cards|video_card|youtube_videos|media_feed)$/i.test(String(out.type ?? ""))) {
+        return {
+          type: "callout",
+          variant: "warning",
+          title: typeof out.title === "string" ? out.title : "No verified videos",
+          content: "The suggested videos could not be found on YouTube, so no videos are shown.",
+        };
+      }
       if (kept.length < original.length || kept.some((e) => e.verification !== "verified")) {
         if (out.dataStatus === "live") out.dataStatus = "curated";
       }

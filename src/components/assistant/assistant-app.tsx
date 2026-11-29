@@ -6,6 +6,8 @@ import { Bot, Code2, Compass, Cpu, Download, Globe, KeyRound, Loader2, MessageSq
 import { extractOpenTags, parseBrowserCommand } from "@/lib/browser-commands";
 import { extractDocumentFromFile } from "@/lib/document-extractor";
 import type { BrowserState } from "./browser-panel";
+import type { AgentAction } from "@/lib/agent/task";
+import type { DiscoveryAction } from "@/lib/discovery/types";
 import { ApprovalBar } from "./approval-bar";
 import type { WorkspaceTab } from "./workspace-panel";
 import {
@@ -349,7 +351,6 @@ export default function AssistantApp() {
     try {
       if (localStorage.getItem("senko.annotations") === "1") {
         annotationsRef.current = true;
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage isn't available during server render.
         setAnnotationsOn(true);
       }
     } catch { /* storage unavailable: annotations just start off */ }
@@ -789,7 +790,7 @@ export default function AssistantApp() {
       content: string,
       imageIds: string[],
       replyId: string,
-      opts?: { userId?: string; truncateFrom?: { messageId?: string; index?: number } }
+      opts?: { userId?: string; truncateFrom?: { messageId?: string; index?: number }; agentAction?: AgentAction; discoveryAction?: DiscoveryAction }
     ) => {
       abortRef.current?.abort("replaced");
       const ctl = new AbortController();
@@ -809,6 +810,8 @@ export default function AssistantApp() {
             imageIds,
             provider,
             truncateFrom: opts?.truncateFrom,
+            agentAction: opts?.agentAction,
+            discoveryAction: opts?.discoveryAction,
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           }),
           signal: ctl.signal,
@@ -1353,7 +1356,7 @@ export default function AssistantApp() {
 
   // ---- send ------------------------------------------------------------------
   const send = useCallback(
-    async (raw: string, forceMode?: Mode) => {
+    async (raw: string, forceMode?: Mode, agentAction?: AgentAction, discoveryAction?: DiscoveryAction) => {
       const text = raw.trim();
       const imageIds = attachments.filter((a) => a.id).map((a) => a.id!);
       const docs = attachments.filter((a) => a.doc).map((a) => a.doc!);
@@ -1438,7 +1441,7 @@ export default function AssistantApp() {
         return;
       }
       if (m === "agent") void runAgent(chatId, fullPayload, imageIds, reply.id, false, { userId: user.id });
-      else void runChat(chatId, fullPayload, imageIds, reply.id, { userId: user.id });
+      else void runChat(chatId, fullPayload, imageIds, reply.id, { userId: user.id, agentAction, discoveryAction });
     },
     [attachments, busy, chats, mode, ensureChat, patch, refreshChats, runAgent, runChat]
   );
@@ -2037,6 +2040,8 @@ export default function AssistantApp() {
                         onRunAgent={busy ? undefined : runSuggestedAgent}
                         onRunPrompt={busy ? undefined : runPromptInAgent}
                         onSendMessage={busy ? undefined : (prompt) => void send(prompt, "chat")}
+                        onAgentAction={busy ? undefined : (action, label) => void send(label, "chat", action)}
+                        onDiscoveryAction={busy ? undefined : (action) => void send(action.label, "chat", undefined, action)}
                         onEdit={busy ? undefined : (id, next) => void editMessage(id, next)}
                         onBranch={busy ? undefined : (id) => void branchChat(id)}
                         followUps={m.id === lastAssistantId ? lastAssistantFollowUps : undefined}

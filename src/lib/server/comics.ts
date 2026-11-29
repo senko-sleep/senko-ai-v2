@@ -570,9 +570,11 @@ export async function searchComics(
   safe: SafeSearch,
   signal?: AbortSignal,
   adult = false,
-  opts: { relevance?: boolean } = {}
+  opts: { relevance?: boolean; random?: boolean } = {}
 ): Promise<ComicSeries[]> {
-  const qs = [...new Set(queries.map((q) => q.trim()).filter(Boolean))];
+  // An empty query asks supported archive search pages for their default list;
+  // ordinary searches still discard empty phrases.
+  const qs = opts.random ? [""] : [...new Set(queries.map((q) => q.trim()).filter(Boolean))];
   const adultSite = isAdultSite(source);
   if (adultSite && safe === "strict") return [];
   let found: ComicSeries[];

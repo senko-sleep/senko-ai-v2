@@ -74,5 +74,17 @@ export function toolNote(meta: MessageMeta | undefined): string {
     else if (c.stage === "results") out.push(`[Tool result: comic reader showing ${c.results.length} "${c.query}" results on ${c.sourceName}.]`);
     else out.push(`[Tool result: comic reader open on "${c.series.title}" from ${c.sourceName}.]`);
   }
+  if (meta.discovery) {
+    const d = meta.discovery;
+    if (d.stage === "sites") {
+      out.push(`[Tool result: discovery agent for "${d.task.action} ${d.task.subject}" showing ${d.sites.length} sources (${d.sites.map((s) => s.name).join(", ")}).]`);
+    } else if (d.stage === "items") {
+      out.push(`[Tool result: discovery agent showing ${d.items.length} "${d.task.subject}" picks on ${d.site.name}.]`);
+    } else if (d.stage === "picked") {
+      out.push(`[Tool result: discovery agent selected "${d.item.title}" (${d.item.url}) on ${d.site.name} for "${d.task.action} ${d.task.subject}".]`);
+    } else {
+      out.push(`[Tool result: discovery agent offered recovery queries for "${d.task.subject}".]`);
+    }
+  }
   return out.join("\n");
 }
