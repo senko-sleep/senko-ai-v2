@@ -13,6 +13,8 @@
  */
 
 import { searchYouTube, verifyYouTubeVideo } from "./youtube";
+import { bingProvider, ddgProvider, googleApiProvider, proxyProvider, searchWeb, type Provider } from "./web-search";
+import type { SafeSearch } from "@/lib/content-policy";
 
 export type YouTubeQueryIntent =
   | "trending_now"
@@ -233,17 +235,76 @@ async function fetchGoogleNewsRss(topicQuery: string, signal?: AbortSignal): Pro
   }
 }
 
+const PURE_CLOCK_OR_DATE =
+  /^\s*(?:hey|hi|yo|senko)?[\s,]*(?:what(?:'s|\s+is)\s+(?:the\s+)?(?:current\s+)?(?:time|date|day(?:\s+of\s+the\s+week)?)|what\s+(?:time|day)\s+is\s+it|what(?:'s|\s+is)\s+today(?:'s)?\s+date)\b[^?]*\??\s*$/i;
+
+const CREATIVE_OR_CODE_LEAD =
+  /^\s*(?:write|compose|draft|draw|code|refactor|debug|translate|explain\s+how\s+to\s+code|summarize\s+this)\b/i;
+
+const TIME_SENSITIVE_PATTERNS: RegExp[] = [
+  // Upcoming releases, seasons, episodes, chapters, movies, games, renewals, cancellations.
+  /\b(?:when\s+(?:is|does|will|did)\s+.{2,90}\b(?:com(?:e|ing)\s+out|releas(?:e|ed|ing)|air(?:s|ed|ing)?|drop(?:s|ped|ping)?|premier(?:e|ed|ing)?|launch(?:es|ed|ing)?|start(?:s|ed|ing)?|return(?:s|ed|ing)?|end(?:s|ed|ing)?|finish(?:es|ed|ing)?)|release\s+date|air\s+date|premiere\s+date|coming\s+out|out\s+yet|released\s+yet|aired\s+yet|dropped\s+yet|renewed\s+for|cancell?ed|next\s+(?:season|episode|chapter|movie|film|game|album|book|volume|update|patch|dlc|arc|cour|release|iphone|galaxy|console|switch)|new\s+(?:season|episode|chapter|movie|film|game|album|update|patch|dlc|release)|season\s+\d+\b)/i,
+  // Recency, current state, and updates.
+  /\b(?:latest|newest|most\s+recent|up[- ]to[- ]date|right\s+now|as\s+of\s+(?:now|today|\d{4})|currently|this\s+(?:year|month|week)|last\s+(?:week|month|night)|yesterday|today(?:'s)?|tonight|recent(?:ly)?|what\s+happened\s+(?:to|with|in)|any\s+(?:news|updates?)\s+(?:on|about)|status\s+of|still\s+(?:airing|ongoing|running|in\s+production|together|alive|open|making|working|playing))\b/i,
+  // Live/changing facts: officeholders, winners, prices, versions, weather.
+  /\b(?:who\s+is\s+(?:the\s+)?(?:current\s+)?(?:president|prime\s+minister|ceo|governor|mayor|king|queen|pope|chancellor|coach|manager|champion|winner|leader|host)\b|who\s+won\b|current\s+(?:price|version|champion|standings|score|weather|leader|president|ceo|status|meta|patch)|latest\s+(?:version|patch|release|update|episode|chapter|season|movie|game|news|model)|stock\s+price|price\s+of|weather\s+(?:in|for)|forecast\s+(?:in|for))\b/i,
+  // Explicit recent or future years (2024+).
+  /\b20(?:2[4-9]|3\d)\b/,
+];
+
+/**
+ * True when the user is asking a time-sensitive or current-fact question (release dates,
+ * upcoming seasons, latest versions, current officeholders, recent events, etc.) that
+ * would produce stale training-cutoff answers without live web grounding.
+ */
+export function needsLiveWebGrounding(userText: string): boolean {
+  const trimmed = userText.trim();
+  if (trimmed.length < 8) return false;
+  if (PURE_CLOCK_OR_DATE.test(trimmed)) return false;
+  if (CREATIVE_OR_CODE_LEAD.test(trimmed)) return false;
+  return TIME_SENSITIVE_PATTERNS.some((re) => re.test(trimmed));
+}
+
+/** Strips conversational filler so web & news search engines get a focused query. */
+export function buildLiveSearchQuery(userText: string): string {
+  const cleaned = userText
+    .replace(/^\s*(?:(?:hey|hi|hello|yo|senko)[\s,!?]+)+/i, "")
+    .replace(/^\s*(?:please|pls|can you tell me|could you tell me|do you know|tell me|i want to know|i was wondering|wondering)\s+/i, "")
+    .replace(/\s+(?:please|pls|thanks|thank you)\s*[?!.]*$/i, "")
+    .replace(/[?!.]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (cleaned || userText.trim()).slice(0, 140);
+}
+
+function buildNewsKeywordQuery(query: string): string {
+  const stripped = query
+    .replace(/^\s*(?:when|what|who|where|how|is|are|does|did|will|has|have)\s+(?:is|are|does|did|will|the|a|an)?\s*/i, "")
+    .replace(/\b(?:coming\s+out|come\s+out|out\s+yet)\b/gi, "release date")
+    .replace(/\s+/g, " ")
+    .trim();
+  return stripped || query;
+}
+
+export interface LiveGroundingOptions {
+  composedUI?: boolean;
+  safe?: SafeSearch;
+  providers?: Provider[];
+  searchFn?: typeof searchWeb;
+  newsFn?: (topicQuery: string, signal?: AbortSignal) => Promise<GroundedNewsItem[]>;
+}
+
 export async function gatherLiveGroundingNote(
   userText: string,
   signal?: AbortSignal,
-  onStep?: (step: { id: number; label: string; status: "running" | "done" | "error"; detail?: string }) => void,
-  opts?: { composedUI?: boolean }
+  onStep?: (step: { id: number; label: string; status: "running" | "done" | "error"; detail?: string; url?: string }) => void,
+  opts?: LiveGroundingOptions
 ): Promise<string> {
   if (!userText || process.env.SENKO_DISABLE_WEB_GROUNDING === "1") return "";
 
   let stepId = 0;
-  const step = (label: string, status: "running" | "done" | "error", detail?: string) => {
-    onStep?.({ id: stepId++, label, status, detail });
+  const step = (label: string, status: "running" | "done" | "error", detail?: string, url?: string) => {
+    onStep?.({ id: stepId++, label, status, detail, url });
   };
 
   // 1. Check YouTube intent
@@ -292,10 +353,11 @@ export async function gatherLiveGroundingNote(
   const isNewsQuery = /\b(latest\s+.*news|news\s+today|breaking\s+news|current\s+events|what\s+happened\s+in\s+the\s+news|headlines\s+today|tech(?:nology)?\s+news|science\s+news|world\s+news)\b/i.test(
     userText
   );
+  const runNews = opts?.newsFn ?? fetchGoogleNewsRss;
   if (isNewsQuery) {
     const topicMatch = /\b(technology|tech|science|ai|business|gaming|world|sports|entertainment|space)\b/i.exec(userText);
     const topic = topicMatch ? `${topicMatch[1]} news` : "";
-    const articles = await fetchGoogleNewsRss(topic, signal);
+    const articles = await runNews(topic, signal);
     if (articles.length >= 2) {
       return (
         `\n\n[LIVE NEWS HEADLINES RETRIEVED]\n` +
@@ -306,6 +368,86 @@ export async function gatherLiveGroundingNote(
     return (
       `\n\n[LIVE NEWS LIMITATION NOTICE]\n` +
       `Live news RSS feed could not be reached right now. CRITICAL RULE: Do NOT fabricate breaking headlines, timestamps, or fake news URLs. Clearly state that live news retrieval is currently unavailable and offer to discuss major recent themes or analyze a specific article/link provided by the user.`
+    );
+  }
+
+  // 3. Time-sensitive / current-fact queries (release dates, upcoming seasons, latest versions, etc.)
+  if (needsLiveWebGrounding(userText)) {
+    const query = buildLiveSearchQuery(userText);
+    const newsQuery = buildNewsKeywordQuery(query);
+    const today = new Date().toISOString().slice(0, 10);
+    const searchStepId = stepId++;
+    onStep?.({ id: searchStepId, label: `Searching the web for "${query}"`, status: "running" });
+
+    const deadline = AbortSignal.timeout(6_000);
+    const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const httpProviders: Provider[] = opts?.providers ?? [
+      ...(process.env.SEARCH_API_URL ? [proxyProvider] : []),
+      googleApiProvider,
+      bingProvider,
+      ddgProvider,
+    ];
+    const runSearch = opts?.searchFn ?? searchWeb;
+
+    const [webRun, newsItems] = await Promise.all([
+      runSearch(query, {
+        safe: opts?.safe ?? "moderate",
+        count: 6,
+        signal: combined,
+        providers: httpProviders,
+        checkLinks: false,
+      }).catch(() => null),
+      runNews(newsQuery, combined).catch(() => [] as GroundedNewsItem[]),
+    ]);
+
+    const webResults = webRun?.results.slice(0, 6) ?? [];
+    const recentNews = newsItems.slice(0, 5);
+    const total = webResults.length + recentNews.length;
+
+    if (total > 0) {
+      onStep?.({
+        id: searchStepId,
+        label: `Found ${total} live source${total === 1 ? "" : "s"} for "${query}"`,
+        status: "done",
+        url: webResults[0]?.url || recentNews[0]?.url,
+      });
+      const sections: string[] = [];
+      if (webResults.length) {
+        sections.push(
+          "Web search results:\n" +
+            webResults
+              .map((r, i) => `${i + 1}. [${r.title}](${r.url})${r.snippet ? `\n   ${r.snippet}` : ""}`)
+              .join("\n")
+        );
+      }
+      if (recentNews.length) {
+        sections.push(
+          "Recent news headlines (with publication dates):\n" +
+            recentNews
+              .map((n, i) => `${i + 1}. ${n.title} (${n.source}, ${n.publishedAt})\n   ${n.url}`)
+              .join("\n")
+        );
+      }
+      return (
+        `\n\n[LIVE WEB GROUNDING — "${query}" — Today is ${today}]\n` +
+        `CRITICAL ACCURACY RULE: Base your answer on these live web results and today's date (${today}). ` +
+        `Do NOT rely on outdated training-data dates or present past years/seasons as still upcoming. ` +
+        `If a season, release, or event already happened before ${today}, state that clearly and report the latest status for what comes next (or say it hasn't been announced yet if the sources confirm that). ` +
+        `Prefer the most recently dated sources when sources disagree, and link to 1-2 helpful sources.\n\n` +
+        sections.join("\n\n")
+      );
+    }
+
+    onStep?.({
+      id: searchStepId,
+      label: `Web search unavailable for "${query}"`,
+      status: "error",
+    });
+    return (
+      `\n\n[LIVE WEB GROUNDING UNAVAILABLE — "${query}" — Today is ${today}]\n` +
+      `Live web search could not retrieve current results right now. ` +
+      `CRITICAL RULE: Do NOT present outdated release dates or pre-${today.slice(0, 4)} announcements from your training data as current or upcoming. ` +
+      `Be upfront that you couldn't reach live search to verify the latest status as of ${today}, and avoid guessing release dates.`
     );
   }
 

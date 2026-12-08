@@ -11,7 +11,7 @@ import { addMessage, getMessages, maybeTitle, saveImage, toLlmHistory, type Mess
 import { newId } from "./db";
 import { absorbMemories, chatSystemPrompt, stripMemoryTags, takeStatusTag } from "./persona";
 import { ADULT_IMAGE_QUERY, detectCollageRequest, detectImageFollowUp, detectImageIntentQuery, extractImagesTag, extractRequestedImageCount, parseImageGroups, searchMultiEngineImages, type ImageGroup, type ScrapedImage } from "./images";
-import { gatherLiveGroundingNote, gatherEntityGroundingNote, extractEntityQuery } from "./grounding";
+import { gatherLiveGroundingNote, gatherEntityGroundingNote, extractEntityQuery, needsLiveWebGrounding } from "./grounding";
 import { sanitizeYouTubeInReply, verifyYouTubeVideo } from "./youtube";
 import { deduplicateVisualImages, onlyReachableImages, verifyGalleryImages } from "./gallery-images";
 import { buildFallbackImageLayout, countChatLayoutImages, hasChatLayoutImages, injectFallbackChatLayout, splitChatLayouts, type ChatLayoutNode } from "@/lib/chat-layout";
@@ -515,12 +515,15 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
     // "do you like Chara from Undertale": research the subject, then answer with a visual layout.
     discussSubject = !codeJob && !composedUI && !placesAsk && !imageQuery && !o.imageIds?.length ? discussionSubject(o.content) : null;
 
+    const wantsLiveWeb = !codeJob && !composedUI && !placesAsk && !imageQuery && !discussSubject && !o.imageIds?.length && !o.simulateFail?.length && needsLiveWebGrounding(o.content);
+
     // The plan for this reply, as decided above (first line of the "Thinking" dropdown).
     const plan = codeJob ? "A build request: handing it to the coding agent in the workspace"
       : composedUI ? "An interactive UI request: researching the subject and designing the layout"
       : placesAsk ? "About real places: I'll find exact locations and show them on a map"
       : imageQuery ? `An image request: searching for "${imageQuery}"`
       : discussSubject ? `About ${discussSubject}: researching it, then answering with pictures and analysis`
+      : wantsLiveWeb ? "A time-sensitive question: checking live web sources for the latest info"
       : o.imageIds?.length ? "Looking at the image(s) you attached"
       : "A conversational reply";
     o.onMiniAgentStep?.({ id: 50, label: "Understood your message", status: "done", detail: plan });
@@ -535,7 +538,10 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
       pageNote = [pageNote, visualAnswerNote(discussSubject), discussDossier ? dossierPrompt(discussDossier) : ""].filter(Boolean).join("\n\n");
     }
 
-    const groundingNote = codeJob ? "" : await gatherLiveGroundingNote(o.content, o.signal, o.onMiniAgentStep).catch(() => "");
+    const groundingSafe = !codeJob && !o.simulateFail?.length ? await safeSearchFor(o.ownerId).catch(() => "moderate" as const) : "moderate" as const;
+    const groundingNote = codeJob || o.simulateFail?.length
+      ? ""
+      : await gatherLiveGroundingNote(o.content, o.signal, o.onMiniAgentStep, { composedUI, safe: groundingSafe }).catch(() => "");
     if (groundingNote) {
       pageNote = [pageNote, groundingNote].filter(Boolean).join("\n\n");
     }
