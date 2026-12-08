@@ -47,6 +47,16 @@ export interface OrbLook {
   /** The bubble reaches toward something: direction (radians, body frame) and amount 0..1. */
   pointDir: number;
   pointAmt: number;
+  /** 0..1 flat upper lids (drowsy, smug). */
+  lid: number;
+  /** -1..1 lopsided mouth (a smirk). */
+  smirk: number;
+  /** 0..1 spiral eyes. */
+  dizzy: number;
+  /** 0..1 agent gear: visor, scanning light and a HUD ring. */
+  agent: number;
+  /** 0..1 the right eye closes in a happy arc. */
+  wink: number;
   colors: [number, number, number][];
 }
 
@@ -57,6 +67,7 @@ precision highp float;
 varying vec2 uv;
 uniform float t, wob, tilt, openL, openR, smile, eyeS, skew, mouth, energy, bright, aspect;
 uniform float blush, anger, sadness, love, curve, mouthShow, tear, pointDir, pointAmt;
+uniform float lid, smirk, dizzy, agent, wink;
 uniform vec2 scale, look;
 uniform vec3 cA, cB, cC;
 
@@ -81,6 +92,15 @@ float heart(vec2 p){
   return sqrt(min(dot2(p - vec2(0.0, 1.0)), dot2(p - 0.5 * max(p.x + p.y, 0.0)))) * sign(p.x - p.y);
 }
 
+float box(vec2 p, vec2 b, float r){ vec2 d = abs(p) - b + r; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; }
+// Spiral for dizzy eyes.
+float spiral(vec2 p, float t){
+  float r = length(p), a = atan(p.y, p.x);
+  float k = 40.0;
+  float d = abs(mod(r * k - a + t * 9.0 + 3.14159, 6.28318) - 3.14159) / k - 0.011;
+  return max(d, r - 0.13);
+}
+
 vec3 thinFilm(float x){ return 0.5 + 0.5 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + x)); }
 
 void main(){
@@ -91,8 +111,8 @@ void main(){
   q /= scale;
   float ang = atan(q.y, q.x);
   // A soft, living edge: slow breathing ripples plus impact wobble.
-  float edge = 1.0 + 0.018 * sin(ang * 3.0 + t * 1.3) + 0.012 * sin(ang * 5.0 - t * 1.7)
-             + wob * (0.05 * sin(ang * 4.0 + t * 9.0) + 0.03 * sin(ang * 7.0 - t * 11.0))
+  float edge = 1.0 + 0.011 * sin(ang * 3.0 + t * 1.3) + 0.007 * sin(ang * 5.0 - t * 1.7)
+             + wob * (0.03 * sin(ang * 3.0 + t * 8.0) + 0.012 * sin(ang * 5.0 - t * 10.0))
              // A little nub that reaches toward whatever it's pointing at.
              + pointAmt * 0.26 * pow(max(cos(ang - pointDir), 0.0), 16.0) * (1.0 + 0.08 * sin(t * 7.0));
   float r = length(q) / edge;
@@ -100,9 +120,22 @@ void main(){
   // Bloom outside the body, colored by the rim lights.
   vec3 rimCol = mix(cA, cB, 0.5 + 0.5 * sin(ang + t * 0.6));
   rimCol = mix(rimCol, cC, 0.5 + 0.5 * sin(ang * 2.0 - t * 0.9));
-  float glow = exp(-max(r - 1.0, 0.0) * 4.2) * (0.5 + 0.5 * energy) * step(1.0, r);
-  vec3 col = rimCol * glow * 1.1;
-  float alpha = glow * 0.8;
+  // A soft halo: it starts below the rim and falls off gently, so the edge never reads as a neon line.
+  float glow = exp(-max(r - 1.0, 0.0) * 7.0) * (0.22 + 0.28 * energy) * smoothstep(0.97, 1.0, r);
+  vec3 col = rimCol * glow;
+  float alpha = glow * 0.55;
+
+  // Agent gear: a dashed HUD ring orbiting just outside the body.
+  if (agent > 0.01 && r >= 1.0) {
+    float d1 = abs(r - 1.13) - 0.014;
+    float dash1 = step(0.42, fract(ang * 0.95493 + t * 0.18));
+    float d2 = abs(r - 1.23) - 0.009;
+    float dash2 = step(0.7, fract(ang * 1.4324 - t * 0.27));
+    float ring = smoothstep(0.01, -0.004, d1) * dash1 + smoothstep(0.01, -0.004, d2) * dash2 * 0.7;
+    vec3 hud = vec3(0.45, 0.9, 1.0);
+    col += hud * ring * agent;
+    alpha = max(alpha, ring * agent * 0.9);
+  }
 
   if (r < 1.0) {
     float z = sqrt(max(1.0 - r * r, 0.0));
@@ -120,7 +153,7 @@ void main(){
     deep += cB * 0.22 * smoothstep(0.8, 0.0, length(q - vec2(-0.2, 0.3)));
     // Thin-film iridescence on the rim, shifting with angle and time like a soap bubble.
     vec3 film = thinFilm(fres * 1.3 + ang * 0.16 + t * 0.05);
-    vec3 rim = mix(rimCol, film, 0.4) * (smoothstep(0.3, 0.95, edgeF) * 1.25 + fres * 1.1) * (0.95 + energy * 0.6);
+    vec3 rim = mix(rimCol, film, 0.45) * (smoothstep(0.3, 0.98, edgeF) * 0.95 + fres * 0.75) * (0.9 + energy * 0.45);
     col = deep + rim;
     // Light from the upper left: a broad sheen and a sharp glint.
     vec3 L = normalize(vec3(-0.6, 0.72, 0.42));
@@ -141,23 +174,47 @@ void main(){
     vec2 pr = (e - vec2(0.27, -0.06 * skew)) / es;
     float hl = max(0.012, 0.105 * openL), hr = max(0.012, 0.105 * openR);
     float roundL = capsule(pl, hl, 0.074), roundR = capsule(pr, hr, 0.074);
+    // Nearly closed eyes are a soft line, not a dot.
+    float lineL = capsule(pl.yx, 0.055, 0.02), lineR = capsule(pr.yx, 0.055, 0.02);
+    roundL = mix(lineL, roundL, smoothstep(0.05, 0.4, openL));
+    roundR = mix(lineR, roundR, smoothstep(0.05, 0.4, openR));
+    // In agent gear the eyes go squarer, like readouts.
+    roundL = mix(roundL, box(pl, vec2(0.085, hl * 0.8 + 0.05), 0.03), agent * 0.75);
+    roundR = mix(roundR, box(pr, vec2(0.085, hr * 0.8 + 0.05), 0.03), agent * 0.75);
+    // Heavy lids flatten the tops (drowsy, smug).
+    float lidY = mix(0.2, -0.02, lid); // 0.2 sits just above the eye: no lid at all
+    roundL = max(roundL, pl.y - lidY); roundR = max(roundR, pr.y - lidY);
     // Anger cuts the inner top corners down; sadness lets the outer corners droop.
     float cutA = mix(2.0, 0.03, anger), cutS = mix(2.0, 0.05, sadness);
     roundL = max(roundL, pl.y - (cutA - 0.8 * pl.x)); roundR = max(roundR, pr.y - (cutA + 0.8 * pr.x));
     roundL = max(roundL, pl.y - (cutS + 0.6 * pl.x)); roundR = max(roundR, pr.y - (cutS - 0.6 * pr.x));
     float happyL = arc(pl - vec2(0.0, 0.02), 0.1, 0.03), happyR = arc(pr - vec2(0.0, 0.02), 0.1, 0.03);
-    float dl = mix(roundL, happyL, smile), dr = mix(roundR, happyR, smile);
+    float dl = mix(roundL, happyL, smile), dr = mix(roundR, happyR, max(smile, wink));
     float hs = 0.21 * (1.0 + 0.09 * sin(t * 7.0));
     dl = mix(dl, heart(pl / hs + vec2(0.0, 0.5)) * hs, love);
     dr = mix(dr, heart(pr / hs + vec2(0.0, 0.5)) * hs, love);
+    dl = mix(dl, spiral(pl, t), dizzy);
+    dr = mix(dr, spiral(pr * vec2(-1.0, 1.0), t), dizzy);
     float d = min(dl, dr);
     float eye = smoothstep(0.012, -0.004, d);
     float eyeGlow = exp(-max(d, 0.0) * 28.0) * 0.6;
     vec3 eyeCol = mix(vec3(1.0), mix(cA, cB, 0.5) * 1.6, 0.12);
     eyeCol = mix(eyeCol, vec3(1.0, 0.42, 0.66), love * 0.85);
     eyeCol = mix(eyeCol, vec3(1.0, 0.82, 0.78), anger * 0.4);
+    eyeCol = mix(eyeCol, vec3(0.62, 0.96, 1.0), agent * 0.55);
     col = mix(col, eyeCol, eye) + mix(cA, cB, 0.5) * eyeGlow * 0.45;
     float feat = eye;
+
+    // Agent visor: a glassy band across the eyes with a light sweeping through it.
+    if (agent > 0.01) {
+      float vy = 0.07 + look.y * 0.12;
+      float band = smoothstep(0.165, 0.145, abs(q.y - vy)) * smoothstep(0.86, 0.78, abs(q.x - look.x * 0.1));
+      float sweep = smoothstep(0.05, 0.0, abs(q.x - sin(t * 1.7) * 0.62)) * band;
+      float edgeLine = smoothstep(0.006, 0.0, abs(abs(q.y - vy) - 0.155)) * smoothstep(0.86, 0.78, abs(q.x - look.x * 0.1));
+      vec3 vis = vec3(0.25, 0.75, 1.0);
+      col = mix(col, col * 0.55 + vis * 0.22, band * agent * (1.0 - eye));
+      col += vis * (sweep * 0.5 + edgeLine * 0.6) * agent;
+    }
 
     // Cheeks: a soft pink glow with tiny blush strokes.
     vec2 ch = q - vec2(look.x * 0.14, look.y * 0.1);
@@ -198,14 +255,15 @@ void main(){
     vec2 mq = q - vec2(look.x * 0.12, -0.25 + look.y * 0.08);
     float mw = 0.08;
     float mx = clamp(mq.x, -mw, mw);
-    float my = curve * 0.055 * ((mx * mx) / (mw * mw) - 0.4) + sadness * 0.008 * sin(mx * 70.0 + t * 3.0);
+    float my = curve * 0.055 * ((mx * mx) / (mw * mw) - 0.4) + sadness * 0.008 * sin(mx * 70.0 + t * 3.0)
+             + smirk * 0.35 * (mx + mw) * smoothstep(-mw, mw, mx) + dizzy * 0.01 * sin(mx * 90.0 - t * 8.0);
     float dm = length(vec2(mq.x - mx, mq.y - my)) - 0.013;
     float ml = smoothstep(0.008, -0.004, dm) * mouthShow * (1.0 - step(0.02, mouth));
     col = mix(col, vec3(1.0, 0.93, 0.96), ml * 0.9);
     feat = max(feat, ml * 0.9);
 
     // Like a bubble, the middle is the clearest part; the face stays solid.
-    float a = smoothstep(1.0, 0.985, r);
+    float a = smoothstep(1.0, 0.965, r);
     alpha = max(alpha, max(a * (0.66 + fres * 0.34), feat * a));
   }
   col *= bright;
@@ -243,7 +301,7 @@ export class OrbRenderer {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     for (const name of ["t", "wob", "tilt", "openL", "openR", "smile", "eyeS", "skew", "mouth", "energy", "bright", "aspect", "scale", "look", "cA", "cB", "cC",
-      "blush", "anger", "sadness", "love", "curve", "mouthShow", "tear", "pointDir", "pointAmt"]) {
+      "blush", "anger", "sadness", "love", "curve", "mouthShow", "tear", "pointDir", "pointAmt", "lid", "smirk", "dizzy", "agent", "wink"]) {
       this.u[name] = gl.getUniformLocation(prog, name);
     }
     gl.enable(gl.BLEND);
@@ -269,6 +327,7 @@ export class OrbRenderer {
     f("mouth", o.mouth); f("energy", o.energy); f("bright", o.bright); f("aspect", 1);
     f("blush", o.blush); f("anger", o.anger); f("sadness", o.sad); f("love", o.love);
     f("curve", o.curve); f("mouthShow", o.mouthShow); f("tear", o.tear); f("pointDir", o.pointDir); f("pointAmt", o.pointAmt);
+    f("lid", o.lid); f("smirk", o.smirk); f("dizzy", o.dizzy); f("agent", o.agent); f("wink", o.wink);
     gl.uniform2f(this.u.scale, o.sx, o.sy);
     gl.uniform2f(this.u.look, o.lookX, o.lookY);
     gl.uniform3fv(this.u.cA, o.colors[0]); gl.uniform3fv(this.u.cB, o.colors[1]); gl.uniform3fv(this.u.cC, o.colors[2]);

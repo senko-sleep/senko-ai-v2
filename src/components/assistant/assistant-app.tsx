@@ -1852,7 +1852,7 @@ export default function AssistantApp() {
       {/* Center Conversation Column */}
       <main className={`sk-conversation flex min-h-0 min-w-0 flex-1 flex-col ${panelOpen ? "sk-conversation-with-browser" : ""}`}>
         {/* Precision Workspace Header */}
-        <header className="@container flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--sk-line)] px-2.5 sm:gap-3 sm:px-4">
+        <header className="sk-topbar @container flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--sk-line)] px-2.5 sm:gap-3 sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-1">
             {!sidebarOpen && (
               <>

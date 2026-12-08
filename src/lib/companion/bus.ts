@@ -7,7 +7,8 @@
 export type AiState = "idle" | "listening" | "thinking" | "speaking" | "voice" | "error";
 export type Emotion =
   | "calm" | "curious" | "happy" | "confused" | "thinking" | "listening" | "speaking" | "surprised" | "sleepy"
-  | "blush" | "mad" | "sad" | "love" | "excited";
+  | "blush" | "mad" | "sad" | "love" | "excited"
+  | "drowsy" | "yawn" | "wink" | "smug" | "hum" | "dizzy" | "focused";
 export type AiMode = "chat" | "agent";
 /** What the AI is busy with, so the room can show it: the words it's chewing on and how. */
 export type TopicKind = "thinking" | "search" | "browse" | "image" | "code";
@@ -49,13 +50,26 @@ export const PALETTES: Record<Emotion | AiState, [string, string, string]> = {
   sad: ["#5b7bd6", "#3c4f9e", "#7a86c9"],
   love: ["#ff5fa2", "#ff8fc7", "#c46bff"],
   excited: ["#ffd23d", "#ff5d9e", "#38d6ff"],
+  drowsy: ["#6b5fd0", "#3a4aa8", "#8a6bc9"],
+  yawn: ["#7a6bd6", "#3f55b8", "#9a7bd0"],
+  wink: ["#ff8f6b", "#ff6fa8", "#9a6bff"],
+  smug: ["#ffa94d", "#b36bff", "#ff7a45"],
+  hum: ["#7affc4", "#4d9dff", "#ff8fc7"],
+  dizzy: ["#c6ff5e", "#ff6fd8", "#38d6ff"],
+  focused: ["#38d6ff", "#4d7dff", "#7affc4"],
 };
 
 /** "cheerful", "a bit puzzled", "sleepy" -> the closest emotion the companion can show. */
 export function moodToEmotion(mood: string | undefined | null): Emotion {
   const m = (mood || "").toLowerCase();
   if (!m) return "calm";
-  if (/sleep|tired|drows|yawn|exhaust/.test(m)) return "sleepy";
+  if (/drows|yawn|tired|exhaust/.test(m)) return "drowsy";
+  if (/sleep/.test(m)) return "sleepy";
+  if (/smug|cheeky|sly|mischiev|teas|confident|cocky/.test(m)) return "smug";
+  if (/wink|flirt/.test(m)) return "wink";
+  if (/dizzy|overwhelm|whirl|spin/.test(m)) return "dizzy";
+  if (/focus|determin|on it|busy|working/.test(m)) return "focused";
+  if (/hum|sing|music|tune|vibe/.test(m)) return "hum";
   if (/blush|shy|embarrass|fluster|bashful|sheepish|flatter/.test(m)) return "blush";
   if (/mad|angry|anger|annoy|frustrat|grump|irritat|furious|huff|pout|indignant/.test(m)) return "mad";
   if (/sad|sorry|disappoint|lonely|hurt|gloom|down|melanchol|regret|upset|cry/.test(m)) return "sad";
