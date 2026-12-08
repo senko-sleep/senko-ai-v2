@@ -6,6 +6,18 @@ The active local engine is now `senko-hybrid`: pretrained Kokoro-82M neural spee
 
 Run `npm run voice:neural:setup` for repeatable isolated installation, pinned public model downloads, a real inference check, and engine selection. Models and the Python environment remain local under `.data/voice/` across restarts. This laptop uses one global inference slot. See [NEURAL_RESEARCH.md](NEURAL_RESEARCH.md) for the supplied paper review, hardware decision, exact provenance and tests.
 
+## Using the neural voice from a hosted deploy (Wasmer, Vercel, Render)
+
+The neural hybrid needs Python and the Kokoro model files under `.data/voice/`, which only exist on the machine where `npm run voice:neural:setup` ran. A hosted deploy has neither, so on its own it falls back to the formant bank (or ElevenLabs when a key is set), and the server logs a `[voice] Senko's neural voice is not reachable` warning saying why.
+
+To make the hosted app speak with the neural voice:
+
+1. On the machine with the model installed: `SENKO_VOICE_TOKEN=<long random secret> npm run voice:serve`. With no `modelModule` or `workers` in `.data/voice/config.json`, the gateway serves the installed neural hybrid voice.
+2. Give it a public HTTPS address, e.g. `cloudflared tunnel --url http://127.0.0.1:7861`.
+3. On the host, set `SENKO_VOICE_URL=https://<that address>/synthesize` and the same `SENKO_VOICE_TOKEN`, then redeploy. A `localhost` URL is ignored on hosted deploys.
+
+The hosted app then tries the gateway first; if that machine is off it still falls back, and the message is labeled with the voice that actually spoke.
+
 ## Earlier formant voicebank
 
 The earlier `SENKO_VOICE_ENGINE=senko` option is: an authored formant voicebank combining warm, bright and airy traits. It generates speech locally on Node using the eSpeak NG Emscripten engine and is labeled **Senko (designed synthetic voice)**. It is not a neural model trained from scratch. See [MODEL_CARD.md](MODEL_CARD.md) for source, mood blending, provenance, local model builds and independent intelligibility checks. `auto` prefers the installed neural hybrid before this earlier bank. Zira remains an explicitly selectable fallback engine, not the default Senko identity.

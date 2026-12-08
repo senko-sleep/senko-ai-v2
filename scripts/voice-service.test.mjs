@@ -67,3 +67,16 @@ test("bounded slots recover after model timeout", async t => {
   assert.equal((await first).status, 503);
   assert.equal((await request(base)).status, 200);
 });
+
+test("the model's voice identity is passed back to the app in headers", async t => {
+  const base = await serve(t, { config: {}, synthesize: async () => ({
+    audio: Buffer.alloc(256, 1), mime: "audio/wav", seconds: 2,
+    voice: "Senko (neural hybrid voice)", model: "senko-hybrid-v1", modelKind: "pretrained-neural-blend", fingerprint: "abc123",
+  }) });
+  const res = await request(base);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-voice-name"), "Senko (neural hybrid voice)");
+  assert.equal(res.headers.get("x-voice-model"), "senko-hybrid-v1");
+  assert.equal(res.headers.get("x-voice-model-kind"), "pretrained-neural-blend");
+  assert.equal(res.headers.get("x-voice-fingerprint"), "abc123");
+});

@@ -2,6 +2,7 @@ import http from "node:http";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import { hybridAvailable, hybridSpeech } from "./senko-hybrid.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 try { process.loadEnvFile(path.join(root, ".env.local")); } catch { /* optional */ }
@@ -85,6 +86,11 @@ export function createVoiceService({ config, synthesize, fetchImpl = fetch }) {
       if (controller.signal.aborted) throw new Error("Voice synthesis timed out or was cancelled");
       const headers = { "Content-Type": result.mime, "Cache-Control": "no-store" };
       if (Number.isFinite(result.seconds) && result.seconds > 0) headers["X-Audio-Duration"] = String(result.seconds);
+      // Tell the app which voice actually spoke, so the player doesn't show a generic engine.
+      const ascii = v => String(v).replace(/[^\x20-\x7e]/g, "").slice(0, 120);
+      for (const [key, header] of [["voice", "X-Voice-Name"], ["model", "X-Voice-Model"], ["modelKind", "X-Voice-Model-Kind"], ["fingerprint", "X-Voice-Fingerprint"]]) {
+        if (typeof result[key] === "string" && result[key]) headers[header] = ascii(result[key]);
+      }
       res.writeHead(200, headers);
       res.end(result.audio);
     } catch (error) {
@@ -104,6 +110,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const model = await import(pathToFileURL(path.resolve(storage, config.modelModule)).href);
     if (typeof model.synthesize !== "function") throw new Error("Model module must export synthesize(input, { signal })");
     synthesize = model.synthesize;
+  } else if (!config.workers?.length && hybridAvailable()) {
+    // Nothing else configured: serve the installed neural hybrid voice (npm run voice:neural:setup),
+    // so a hosted app can reach it through SENKO_VOICE_URL.
+    synthesize = (input, { signal }) => hybridSpeech({
+      text: input.transcript || input.text,
+      emotion: input.mood,
+      plan: input.performance,
+      durationSeconds: input.durationSeconds,
+      signal,
+    });
+    console.log("[voice] Serving the installed neural hybrid voice (senko-hybrid)");
   }
   createVoiceService({ config: { ...config, token }, synthesize }).listen(Number(process.env.SENKO_VOICE_PORT) || 7861, host, () => {
     console.log(`[voice] Listening on ${host}:${process.env.SENKO_VOICE_PORT || 7861}; ${synthesize ? "local model loaded" : config.workers?.length ? "cloud workers configured" : "waiting for original model"}`);

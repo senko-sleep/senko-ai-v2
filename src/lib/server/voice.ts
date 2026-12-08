@@ -172,7 +172,8 @@ export const customEngine: VoiceEngine = {
     const token = process.env.SENKO_VOICE_TOKEN || process.env.SENKO_VOICE_KEY;
     const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "audio/mpeg, audio/wav, audio/ogg" };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const timeout = AbortSignal.timeout(Math.min(voiceLimits().timeoutMs, Number(process.env.SENKO_VOICE_ENGINE_TIMEOUT_MS) || 15_000));
+    // A neural model on a home machine needs longer than a cloud API for a full story section.
+    const timeout = AbortSignal.timeout(Math.min(voiceLimits().timeoutMs, Number(process.env.SENKO_VOICE_ENGINE_TIMEOUT_MS) || 45_000));
     const res = await fetch(url, {
       method: "POST",
       headers,
@@ -199,7 +200,15 @@ export const customEngine: VoiceEngine = {
     }
     const { audio, mime } = await readAudio(res, "audio/mpeg");
     const secs = Number(res.headers.get("x-audio-duration"));
-    return { audio, mime, engine: "custom", voice: profile.name, seconds: Number.isFinite(secs) && secs > 0 ? secs : undefined };
+    const kind = res.headers.get("x-voice-model-kind");
+    return {
+      audio, mime, engine: "custom",
+      voice: res.headers.get("x-voice-name")?.trim() || profile.name,
+      seconds: Number.isFinite(secs) && secs > 0 ? secs : undefined,
+      model: res.headers.get("x-voice-model")?.trim() || undefined,
+      modelKind: kind === "pretrained-neural-blend" || kind === "authored-formant-voicebank" ? kind : undefined,
+      modelFingerprint: res.headers.get("x-voice-fingerprint")?.trim() || undefined,
+    };
   },
 };
 
@@ -295,7 +304,23 @@ export function voiceEngines(all: VoiceEngine[] = [hybridEngine, senkoEngine, cu
     : fallback === "none" ? [pick]
     : pick === "custom" ? ["custom", fallback || "windows"]
     : [pick, ...(fallback ? [fallback] : auto)];
-  return ids.flatMap(id => all.filter(e => e.id === id && e.available())).filter((e, i, list) => list.indexOf(e) === i);
+  const engines = ids.flatMap(id => all.filter(e => e.id === id && e.available())).filter((e, i, list) => list.indexOf(e) === i);
+  warnIfNoNeuralVoice(engines);
+  return engines;
+}
+
+let warnedNoNeural = false;
+/** Say once, in the server log, why replies are not in the neural voice. */
+function warnIfNoNeuralVoice(engines: VoiceEngine[]) {
+  if (warnedNoNeural || engines.some(e => e.id === "senko-hybrid" || e.id === "custom")) return;
+  warnedNoNeural = true;
+  const url = process.env.SENKO_VOICE_URL?.trim();
+  console.warn(
+    `[voice] Senko's neural voice is not reachable from this server, so replies use ${engines[0]?.id ?? "no engine"}. ` +
+    (url
+      ? `SENKO_VOICE_URL (${url.replace(/\/\/[^/@]*@/, "//")}) points at this machine's own localhost, which a hosted deploy cannot use; give it a public HTTPS address.`
+      : "The neural model is not installed here and SENKO_VOICE_URL is not set: run `npm run voice:serve` where the model is installed and set SENKO_VOICE_URL to its public /synthesize address."),
+  );
 }
 
 /** All entry points share input checks, persistent quotas, leases, and decoded audio validation. */
