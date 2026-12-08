@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArrowUp, Box, FileText, ImagePlus, Loader2, Square, X } from "lucide-react";
 import type { ExtractedDocument } from "@/lib/document-extractor";
 import type { Mode } from "./lib";
+import { companion } from "@/lib/companion/bus";
 
 export interface Attachment {
   key: string;
@@ -75,6 +76,8 @@ export function Composer({
         const files = [...e.dataTransfer.files];
         if (files.length) onAddFiles(files);
       }}
+      data-companion-perch=""
+      data-companion-avoid=""
       className={`sk-composer relative rounded-2xl px-2.5 py-1.5 ${
         dragging ? "border-[var(--sk-accent)]" : ""
       }`}
@@ -158,7 +161,7 @@ export function Composer({
         <textarea
           ref={inputRef}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => { onChange(e.target.value); companion.typing(); }}
           onFocus={() => onFocusChange?.(true)}
           onBlur={() => onFocusChange?.(false)}
           onKeyDown={(e) => {

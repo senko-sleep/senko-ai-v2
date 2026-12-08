@@ -7,6 +7,9 @@ import "@/components/ui-renderer/dynamic-ui-theme.css";
 import "leaflet/dist/leaflet.css";
 import "@/components/ui-renderer/place-map.css";
 import "@/components/ui-renderer/profile-widget.css";
+import "@/components/companion/companion.css";
+import Companion from "@/components/companion/companion";
+import AuroraBackdrop from "@/components/companion/aurora-backdrop";
 
 // Apply the saved theme before first paint, so there's no flash of the wrong one.
 const THEME_SCRIPT = `try{var t=localStorage.getItem("senko.theme");document.documentElement.dataset.theme=(t==="light"||t==="system")?t:"dark"}catch(e){}`;
@@ -51,12 +54,17 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <head>
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
-        <meta name="theme-color" content="#000000" />
+        <meta name="theme-color" content="#06070b" />
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
       </head>
-      <body className="antialiased overflow-hidden">{children}</body>
+      <body className="sk-grain antialiased overflow-hidden">
+        <AuroraBackdrop />
+        <div className="relative z-[1] h-full">{children}</div>
+        {/* Lives in the root layout, so it stays alive (same state, same place) across pages. */}
+        <Companion />
+      </body>
     </html>
   );
 }

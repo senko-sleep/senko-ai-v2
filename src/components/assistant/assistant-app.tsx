@@ -28,6 +28,7 @@ import { createLiveBus } from "./live-view";
 import { createInputChannel, deliverInputBatch, InputTransportError, INPUT_PROTOCOL_VERSION, type BrowserInput } from "@/lib/live-input";
 import { connectLiveStream } from "@/lib/live-wire";
 import * as API from "./api";
+import { companion } from "@/lib/companion/bus";
 import {
   errorFromResponse,
   fromStored,
@@ -1717,6 +1718,21 @@ export default function AssistantApp() {
     return null;
   }, [messages]);
 
+  // The companion and the page lighting follow what the AI is doing and how it feels.
+  const streamingHasText = !!streamingId && !!messages.find((m) => m.id === streamingId)?.content;
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    companion.setAi(busy ? (streamingHasText ? "speaking" : "thinking") : companion.get().ai === "voice" ? "voice" : "idle");
+    if (wasBusy.current && !busy) {
+      const last = [...messages].reverse().find((m) => m.role === "assistant");
+      if (last?.error) companion.pulse("error");
+      else companion.pulse("done");
+    }
+    wasBusy.current = busy;
+  }, [busy, streamingHasText]); // eslint-disable-line react-hooks/exhaustive-deps
+  const lastMood = useMemo(() => [...messages].reverse().find((m) => m.role === "assistant" && !m.pending)?.mood, [messages]);
+  useEffect(() => { companion.setMood(lastMood); }, [lastMood]);
+
   const lastAssistantFollowUps = useMemo(() => {
     if (!lastAssistantId || busy) return [];
     const lastMsg = messages.find((m) => m.id === lastAssistantId);
@@ -1790,7 +1806,7 @@ export default function AssistantApp() {
       {sidebarOpen && (
         <>
           <div className="sk-fade fixed inset-0 z-30 bg-black/65 lg:hidden" onClick={() => setSidebarOpen(false)} aria-hidden />
-          <aside className="sk-in fixed inset-y-0 left-0 z-40 w-[236px] lg:static lg:z-auto lg:w-[228px] lg:shrink-0">
+          <aside data-companion-sidebar="" className="sk-in fixed inset-y-0 left-0 z-40 w-[236px] lg:static lg:z-auto lg:w-[228px] lg:shrink-0">
             <Sidebar
               chats={chats}
               activeId={activeId}
@@ -2024,7 +2040,7 @@ export default function AssistantApp() {
             </div>
           ) : (
               <div ref={listRef} onScroll={onListScroll} className="sk-scroll min-h-0 flex-1 overflow-y-auto" aria-live="polite" aria-busy={busy}>
-                <div className="mx-auto w-full max-w-[700px] space-y-5 px-4 pb-6 pt-4 sm:px-6">
+                <div data-companion-content="" className="mx-auto w-full max-w-[700px] space-y-5 px-4 pb-6 pt-4 sm:px-6">
                   {chatLoading ? (
                     <div className="flex justify-center pt-12 text-[var(--sk-faint)]">
                       <Loader2 className="sk-spin" size={18} aria-label="Loading chat" />
