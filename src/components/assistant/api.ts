@@ -155,22 +155,34 @@ export function warmAgentBrowser(): void {
   void fetch("/api/agent-host", { method: "POST" }).catch(() => {});
 }
 
-export function ensureAgentHost(): Promise<number> {
+export function ensureAgentHost(onWait?: (seconds: number) => void): Promise<number> {
   if (Date.now() < hostReadyUntil) return Promise.resolve(hostVersion);
   if (!hostWaking) {
     hostWaking = (async () => {
-      // A cold boot can outlast the host's gateway timeout (an HTML 502/504) while the server
-      // keeps booting, so retry for a while before giving up.
-      let res = await fetch("/api/agent-host", { method: "POST" });
-      for (let i = 0; i < 12 && !res.ok && (res.status >= 500 || res.status === 429); i++) {
-        await new Promise((r) => setTimeout(r, 3000));
-        res = await fetch("/api/agent-host", { method: "POST" });
+      // A cold start can take a few minutes and outlast one request (the server answers 503
+      // "still starting", or the gateway times out with an HTML 502/504). The start carries on
+      // between requests, so keep asking; a real error (a JSON 4xx/500) is shown right away.
+      const began = Date.now();
+      for (;;) {
+        let res: Response | null = null;
+        try {
+          res = await fetch("/api/agent-host", { method: "POST" });
+        } catch {
+          /* network blip: try again */
+        }
+        if (res?.ok) {
+          const j = (await res.json()) as { mode: string; expiresAt?: number };
+          hostReadyUntil = j.mode === "direct" ? Date.now() + 3600_000 : Math.min(Date.now() + 60_000, (j.expiresAt || 0) - 5 * 60_000);
+          hostVersion = j.expiresAt ?? 0;
+          return hostVersion;
+        }
+        const json = res && /json/.test(res.headers.get("content-type") || "");
+        const retryable = !res || res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504 || (res.status >= 500 && !json);
+        if (res && !retryable) throw new Error(await errorFromResponse(res));
+        if (Date.now() - began > 6 * 60_000) throw new Error("The agent computer didn't come up after 6 minutes. Try again in a moment.");
+        onWait?.(Math.round((Date.now() - began) / 1000));
+        await new Promise((r) => setTimeout(r, 2500));
       }
-      if (!res.ok) throw new Error(await errorFromResponse(res));
-      const j = (await res.json()) as { mode: string; expiresAt?: number };
-      hostReadyUntil = j.mode === "direct" ? Date.now() + 3600_000 : Math.min(Date.now() + 60_000, (j.expiresAt || 0) - 5 * 60_000);
-      hostVersion = j.expiresAt ?? 0;
-      return hostVersion;
     })().finally(() => {
       hostWaking = null;
     });

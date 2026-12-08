@@ -128,6 +128,8 @@ describe("fetch_images batch action & smart inference usage", () => {
       responsive: async () => true,
       recoverPage: vi.fn(),
       viewerCount: () => 0,
+      markInspecting: vi.fn(),
+      backgroundTab: vi.fn(),
     };
     mocks.open.mockResolvedValue(session);
 

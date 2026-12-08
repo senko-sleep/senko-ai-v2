@@ -141,6 +141,13 @@ export interface Thought { text: string; kind: TopicKind; at: number }
 const thoughtListeners = new Set<(t: Thought) => void>();
 const keyListeners = new Set<(k: { text: string; word: string; at: number }) => void>();
 let lastThought = "";
+/** Something it should carry into the chat: an image or video it just sent, found by its key. */
+export interface CarryJob { key: string; kind: "image" | "video"; src?: string; label?: string }
+const carryListeners = new Set<(jobs: CarryJob[]) => void>();
+let carryBatch: CarryJob[] = [];
+let carryTimer: ReturnType<typeof setTimeout> | undefined;
+/** Where it's been told to hold itself right now (while carrying), in viewport pixels. */
+let hold: { x: number; y: number } | null = null;
 
 /** Markdown and filler off, cut at a word boundary: a short line that fits beside the chat. */
 export function thoughtLine(text: string, max = 46): string {
@@ -250,6 +257,16 @@ export const companion = {
     const t = { text: line, kind, at: performance.now() };
     for (const fn of thoughtListeners) fn(t);
   },
+  /** Carry these into the chat (sends that land together are carried together, as a stack). */
+  carry(jobs: CarryJob[]) {
+    if (!jobs.length) return;
+    carryBatch.push(...jobs);
+    clearTimeout(carryTimer);
+    carryTimer = setTimeout(() => { const b = carryBatch; carryBatch = []; for (const fn of carryListeners) fn(b); }, 250);
+  },
+  onCarry(fn: (jobs: CarryJob[]) => void) { carryListeners.add(fn); return () => { carryListeners.delete(fn); }; },
+  holdAt(x: number | null, y = 0) { hold = x === null ? null : { x, y }; },
+  held: () => hold,
   onThought(fn: (t: Thought) => void) { thoughtListeners.add(fn); return () => { thoughtListeners.delete(fn); }; },
   /** What the user is typing, so the room can stir with it. */
   key(text: string) {

@@ -163,6 +163,8 @@ describe("runner consistency across models", () => {
       responsive: async () => true,
       recoverPage: vi.fn(),
       viewerCount: () => 0,
+      markInspecting: vi.fn(),
+      backgroundTab: vi.fn(),
     };
     mocks.open.mockResolvedValue(session);
 

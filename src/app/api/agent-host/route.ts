@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { errorResponse, identify } from "@/lib/server/identity";
-import { currentHost, ensureHost, sandboxMode } from "@/lib/server/agent-host";
+import { currentHost, ensureHost, HostStarting, sandboxMode } from "@/lib/server/agent-host";
 import { forwardAgentRequest } from "@/lib/server/agent-forward";
 
 export const runtime = "nodejs";
@@ -36,6 +36,9 @@ export async function POST(req: NextRequest) {
     const host = await ensureHost();
     return Response.json({ mode: "sandbox", ready: true, expiresAt: host.expiresAt });
   } catch (e) {
+    // Still coming up: the app asks again (the start carries on between requests).
+    if (e instanceof HostStarting) return Response.json({ error: e.message, starting: true }, { status: 503, headers: { "Retry-After": "2" } });
+    if (e instanceof Error && !(e as { status?: number }).status) return Response.json({ error: e.message }, { status: 500 });
     return errorResponse(e);
   }
 }

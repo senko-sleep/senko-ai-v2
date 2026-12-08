@@ -62,7 +62,7 @@ function OneVideo({ video }: { video: ChatVideo }) {
   const site = hostOf(video.pageUrl || video.src);
   const open = video.pageUrl || video.src;
   return (
-    <figure className="overflow-hidden rounded-xl border border-[var(--sk-line)] bg-[var(--sk-surface,#111)]">
+    <figure data-carry-key={video.src} className="overflow-hidden rounded-xl border border-[var(--sk-line)] bg-[var(--sk-surface,#111)]">
       {failed ? (
         <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 bg-black/80 p-4 text-center text-[13px] text-white/80">
           <span>{site || "The site"} won&apos;t let this video play outside its page.</span>

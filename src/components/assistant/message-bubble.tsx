@@ -88,6 +88,7 @@ function Images({ ids, align }: { ids: string[]; align: "start" | "end" }) {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={`/api/uploads/${id}`}
+            data-carry-key={id}
             alt="Attached image"
             loading="lazy"
             className="h-28 max-w-[200px] rounded-lg border border-[var(--sk-line)] object-cover transition hover:opacity-90"

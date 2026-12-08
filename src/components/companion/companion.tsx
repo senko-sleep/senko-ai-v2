@@ -248,6 +248,9 @@ export default function Companion() {
     let nextClearCheck = 0;
     let wasAsleep = false;
     const choose = (now: number) => {
+      // Carrying something into the chat: it goes exactly where it's told.
+      const held = companion.held();
+      if (held) { m.behaviour = "point"; target = { x: held.x, y: held.y }; stiffness = 16; damping = 7.5; m.lastActive = now; return; }
       if (pointing) {
         const r = pointing.el.isConnected ? pointing.el.getBoundingClientRect() : null;
         if (!r || now > pointing.until) { pointing.el.classList.remove("sk-companion-pointed"); pointing = null; companion.clearPoint(); m.until = 0; }

@@ -10,6 +10,7 @@ import "@/components/ui-renderer/profile-widget.css";
 import "@/components/companion/companion.css";
 import Companion from "@/components/companion/companion";
 import AuroraBackdrop from "@/components/companion/aurora-backdrop";
+import CarryLayer from "@/components/companion/carry-layer";
 
 // Apply the saved theme before first paint, so there's no flash of the wrong one.
 const THEME_SCRIPT = `try{var t=localStorage.getItem("senko.theme");document.documentElement.dataset.theme=(t==="light"||t==="system")?t:"dark"}catch(e){}`;
@@ -63,6 +64,7 @@ export default function RootLayout({
         <AuroraBackdrop />
         <div className="relative z-[1] h-full">{children}</div>
         {/* Lives in the root layout, so it stays alive (same state, same place) across pages. */}
+        <CarryLayer />
         <Companion />
       </body>
     </html>

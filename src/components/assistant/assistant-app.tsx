@@ -1113,6 +1113,12 @@ export default function AssistantApp() {
           : { ...EMPTY_BROWSER, running: true, status: "Starting…", outcome: "running" }
       );
       const trail: { label: string; url?: string }[] = [];
+      // What the bubble has already carried into the chat this run (events repeat the full list).
+      const carried = new Set<string>([
+        ...(messagesRef.current.find((m) => m.id === replyId)?.imageIds || []),
+        ...(messagesRef.current.find((m) => m.id === replyId)?.videos || []).map((v) => v.src),
+      ]);
+      const fresh = (key: string) => (carried.has(key) ? false : (carried.add(key), true));
       const end = (outcome: "done" | "stopped" | "error", url?: string) =>
         setBrowser((b) => ({
           ...b,
@@ -1131,7 +1137,7 @@ export default function AssistantApp() {
         // On Vercel the browser runs on an on-demand computer: wake it first (instant if up).
         const slow = setTimeout(() => setBrowser((b) => ({ ...b, status: "Starting the agent computer…" })), 800);
         try {
-          const version = await API.ensureAgentHost();
+          const version = await API.ensureAgentHost((sec) => setBrowser((b) => ({ ...b, status: `Starting the agent computer… ${sec}s` })));
           // The host may have renewed since the last task. Do not keep watching
           // or sending input to the old, still-running browser computer.
           const renewed = agentHostVersion.current !== undefined && agentHostVersion.current !== version;
@@ -1144,7 +1150,7 @@ export default function AssistantApp() {
         } finally {
           clearTimeout(slow);
         }
-        setBrowser((b) => (b.status === "Starting the agent computer…" || b.status === "Starting…" ? { ...b, status: "Opening the browser…" } : b));
+        setBrowser((b) => (b.status.startsWith("Starting the agent computer…") || b.status === "Starting…" ? { ...b, status: "Opening the browser…" } : b));
         const res = await fetch(`/api/chats/${chatId}/agent`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1184,12 +1190,19 @@ export default function AssistantApp() {
               patch(replyId, (m) => ({ ...m, agent: { ...m.agent!, trail: trail.filter(Boolean) } }));
               break;
             }
-            case "videos":
-              patch(replyId, (m) => ({ ...m, videos: (e.videos as Msg["videos"]) || m.videos }));
+            case "videos": {
+              const vids = (e.videos as Msg["videos"]) || [];
+              // The bubble carries each new one over from the browser.
+              companion.carry(vids.filter((v) => fresh(v.src)).map((v) => ({ key: v.src, kind: "video" as const, src: v.poster, label: v.title })));
+              patch(replyId, (m) => ({ ...m, videos: vids.length ? vids : m.videos }));
               break;
-            case "images":
-              patch(replyId, (m) => ({ ...m, imageIds: [...new Set([...(m.imageIds || []), ...((e.imageIds as string[]) || [])])] }));
+            }
+            case "images": {
+              const ids = (e.imageIds as string[]) || [];
+              companion.carry(ids.filter((id) => fresh(id)).map((id) => ({ key: id, kind: "image" as const, src: `/api/uploads/${id}` })));
+              patch(replyId, (m) => ({ ...m, imageIds: [...new Set([...(m.imageIds || []), ...ids])] }));
               break;
+            }
             case "done": {
               finished = true;
               const url = e.url ? String(e.url) : "";

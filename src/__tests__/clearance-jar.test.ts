@@ -5,6 +5,8 @@ import type { Cookie } from "playwright";
 process.env.DATA_DIR = ":memory:";
 delete process.env.DATABASE_URL;
 delete process.env.SENKO_DATABASE_URL;
+// The fake "site behind a human check" runs on this machine; the agent normally refuses private addresses.
+process.env.ALLOW_PRIVATE_URLS = "1";
 
 const { clearanceCookies, isClearanceCookie, loadClearance, mergeJar, rememberClearance, resetClearanceCache } = await import("@/lib/agent/clearance-jar");
 

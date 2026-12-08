@@ -50,7 +50,8 @@ export async function findPageVideos(page: Page): Promise<ChatVideo[]> {
   const yt = youtubeEmbed(pageUrl);
   if (yt) return [{ src: yt, kind: "embed", pageUrl, title: await page.title().catch(() => undefined) }];
 
-  const raw = await page.evaluate(() => {
+  // The page and every frame in it: many sites put the player in an iframe of their own.
+  const scan = () => {
     const out: { src: string; poster?: string; title?: string; score: number; hint?: string }[] = [];
     const abs = (u: string | null | undefined) => {
       try { return u ? new URL(u, location.href).href : ""; } catch { return ""; }
@@ -93,7 +94,13 @@ export async function findPageVideos(page: Page): Promise<ChatVideo[]> {
       else if (/\.(?:mp4|webm|m4v|mov)(?:[?#]|$)/i.test(e.name) && (e.initiatorType === "video" || e.initiatorType === "xmlhttprequest" || e.initiatorType === "fetch" || e.initiatorType === "other")) out.push({ src: e.name, title, score: 55 });
     }
     return out;
-  });
+  };
+  const frames = page.frames();
+  const results = await Promise.all(frames.map((f, i) => f.evaluate(scan).then(
+    (found) => i === 0 || f === page.mainFrame() ? found : found.map((c) => ({ ...c, score: c.score - 5 })),
+    () => [] as Awaited<ReturnType<typeof scan>>,
+  )));
+  const raw = results.flat();
 
   const candidates: Candidate[] = [];
   for (const c of raw) {

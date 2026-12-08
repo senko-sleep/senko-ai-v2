@@ -102,6 +102,7 @@ function fakeBrowser(opts: { captcha?: boolean; viewers?: number; history?: stri
   let url = "about:blank";
   const state = { captcha: !!opts.captcha, gotos: [] as string[] };
   const page = {
+    context: () => ({ addCookies: async () => {} }),
     url: () => url,
     goto: vi.fn(async (next: string) => {
       state.gotos.push(next);
