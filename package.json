@@ -75,6 +75,8 @@
     "ws": "8.22.0"
   },
   "devDependencies": {
+    "@prisma/composer": "0.41.2",
+    "@prisma/composer-prisma-cloud": "0.41.2",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/pg": "8.23.1",
@@ -88,6 +90,7 @@
     "esbuild": "0.25.12",
     "eslint": "^9",
     "eslint-config-next": "16.1.6",
+    "prisma": "8.0.0-rc.40",
     "raw-loader": "^4.0.2",
     "shadcn": "^3.8.4",
     "tailwindcss": "^4",
