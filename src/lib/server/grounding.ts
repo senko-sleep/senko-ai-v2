@@ -265,8 +265,11 @@ export function needsLiveWebGrounding(userText: string): boolean {
   return TIME_SENSITIVE_PATTERNS.some((re) => re.test(trimmed));
 }
 
+const NEEDS_YEAR_ANCHOR =
+  /\b(?:new|hip|trending|popular|best|top|latest|newest|current(?:ly)?|airing|today(?:'s)?|tonight|right\s+now|this\s+(?:year|season|month|week))\b/i;
+
 /** Strips conversational filler so web & news search engines get a focused query. */
-export function buildLiveSearchQuery(userText: string): string {
+export function buildLiveSearchQuery(userText: string, year = new Date().getFullYear()): string {
   const cleaned = userText
     .replace(/^\s*(?:(?:hey|hi|hello|yo|senko)[\s,!?]+)+/i, "")
     .replace(/^\s*(?:please|pls|can you tell me|could you tell me|do you know|tell me|i want to know|i was wondering|wondering)\s+/i, "")
@@ -274,7 +277,11 @@ export function buildLiveSearchQuery(userText: string): string {
     .replace(/[?!.]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return (cleaned || userText.trim()).slice(0, 140);
+  let base = (cleaned || userText.trim()).slice(0, 134);
+  if (NEEDS_YEAR_ANCHOR.test(base) && !/\b(?:19|20)\d{2}\b/.test(base)) {
+    base = `${base} ${year}`;
+  }
+  return base.slice(0, 140);
 }
 
 function buildNewsKeywordQuery(query: string): string {
@@ -431,7 +438,7 @@ export async function gatherLiveGroundingNote(
       return (
         `\n\n[LIVE WEB GROUNDING — "${query}" — Today is ${today}]\n` +
         `CRITICAL ACCURACY RULE: Base your answer on these live web results and today's date (${today}). ` +
-        `Do NOT rely on outdated training-data dates or present past years/seasons as still upcoming. ` +
+        `Do NOT rely on outdated training-data dates or present past years/seasons as still upcoming, and ignore stale evergreen lists from earlier years that describe old shows/releases as "airing now" or "today". ` +
         `If a season, release, or event already happened before ${today}, state that clearly and report the latest status for what comes next (or say it hasn't been announced yet if the sources confirm that). ` +
         `Prefer the most recently dated sources when sources disagree, and link to 1-2 helpful sources.\n\n` +
         sections.join("\n\n")

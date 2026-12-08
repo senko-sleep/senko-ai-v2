@@ -195,9 +195,15 @@ export async function resolveImages(nodes: Obj[], opts: EnrichOptions, stats: En
     if (url?.startsWith("/api/uploads/")) return;
     let stored: string | undefined;
     if (url && /^https?:/.test(url)) stored = await fromUrl(url, slot.kind === "gallery");
+    const genericLabel = /^(?:#?\d+|image\s*\d+|photo\s*\d+|gallery\s*image\s*\d+)$/i;
+    const fallbackLabel = slot.label && !genericLabel.test(slot.label.trim()) ? slot.label.trim() : "";
     const query = typeof slot.obj.imageQuery === "string" && slot.obj.imageQuery.trim()
       ? slot.obj.imageQuery.trim()
-      : slot.label && slot.kind !== "gallery" ? `${slot.label} ${opts.dossier?.description?.replace(/^fictional character from /i, "") || ""}`.trim() : "";
+      : fallbackLabel
+        ? (slot.kind === "gallery"
+          ? fallbackLabel
+          : `${fallbackLabel} ${opts.dossier?.description?.replace(/^fictional character from /i, "") || ""}`.trim())
+        : "";
     if (!stored && query) stored = await fromQuery(query, slot.kind === "gallery").catch(() => undefined);
     if (stored) {
       slot.obj.imageUrl = stored;
@@ -208,19 +214,38 @@ export async function resolveImages(nodes: Obj[], opts: EnrichOptions, stats: En
       if (query && !slot.obj.imageUrl) slot.obj.imageQuery = query;
     } else {
       delete slot.obj.imageUrl;
-      // No verified picture: say so instead of letting the browser guess.
-      slot.obj.imageQuery = undefined;
-      slot.obj.noImage = true;
+      if (query && (slot.kind === "gallery" || typeof slot.obj.sourceUrl === "string")) {
+        // Keep the query so the browser's SmartImage can still resolve it (and never drop
+        // an item's title/sourceUrl links when server-side scraping is rate-limited).
+        slot.obj.imageQuery = query;
+        slot.obj.serverUnverified = true;
+      } else {
+        // No verified picture: say so instead of letting the browser guess.
+        slot.obj.imageQuery = undefined;
+        slot.obj.noImage = true;
+      }
       stats.droppedImages++;
     }
   });
 
-  // Gallery items without a real picture are just empty boxes; remove them.
+  // Gallery items without a real picture are pruned only when other verified items exist
+  // AND the failed item has no sourceUrl link of its own — never empty an entire gallery.
+  const pruneGalleryList = (list: unknown[]): unknown[] => {
+    const hasVerified = list.some((g) => isObj(g) && typeof g.imageUrl === "string" && g.imageUrl.length > 0);
+    const cleaned = list.filter((g) => {
+      if (!isObj(g)) return true;
+      const keep = !g.noImage && (!g.serverUnverified || !hasVerified || typeof g.sourceUrl === "string");
+      delete g.serverUnverified;
+      return keep;
+    });
+    return cleaned.length ? cleaned : list.filter((g) => !isObj(g) || !g.noImage);
+  };
   const prune = (v: unknown): void => {
     if (Array.isArray(v)) { v.forEach(prune); return; }
     if (!isObj(v)) return;
-    if (v.type === "gallery" && Array.isArray(v.items)) v.items = v.items.filter((g) => !isObj(g) || !g.noImage);
-    if (v.type === "profile" && Array.isArray(v.gallery)) v.gallery = v.gallery.filter((g) => !isObj(g) || !g.noImage);
+    if (v.type === "gallery" && Array.isArray(v.items)) v.items = pruneGalleryList(v.items);
+    if (v.type === "profile" && Array.isArray(v.gallery)) v.gallery = pruneGalleryList(v.gallery);
+    delete v.serverUnverified;
     for (const val of Object.values(v)) if (typeof val === "object") prune(val);
   };
   prune(nodes);

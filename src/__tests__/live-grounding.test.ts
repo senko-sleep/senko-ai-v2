@@ -33,12 +33,18 @@ describe("needsLiveWebGrounding", () => {
 
 describe("buildLiveSearchQuery", () => {
   it("strips conversational filler and trailing punctuation", () => {
-    expect(buildLiveSearchQuery("hey senko, can you tell me when is the next spy x family season coming out please?")).toBe(
+    expect(buildLiveSearchQuery("hey senko, can you tell me when is the next spy x family season coming out please?", 2026)).toBe(
       "when is the next spy x family season coming out"
     );
-    expect(buildLiveSearchQuery("when is the next spy x family season coming out")).toBe(
+    expect(buildLiveSearchQuery("when is the next spy x family season coming out", 2026)).toBe(
       "when is the next spy x family season coming out"
     );
+  });
+
+  it("anchors 'new / today / trending / currently' queries to the current year when no year is given", () => {
+    expect(buildLiveSearchQuery("whats the new hip anime today", 2026)).toBe("whats the new hip anime today 2026");
+    expect(buildLiveSearchQuery("best anime airing right now", 2026)).toBe("best anime airing right now 2026");
+    expect(buildLiveSearchQuery("best anime of 2026", 2026)).toBe("best anime of 2026");
   });
 });
 
