@@ -356,7 +356,7 @@ export const MessageBubble = memo(function MessageBubble({
   const voiceStudio = !!(msg.voiceProduction?.sections.length || msg.voiceProgress?.production || (msg.pending && msg.voiceProgress));
 
   return (
-    <div className="sk-in group flex gap-2.5 sm:gap-3">
+    <div className="sk-in group flex gap-2.5 sm:gap-3" data-companion-message="">
       <div className="mt-0.5 shrink-0">
         <FoxMark size={18} className={msg.pending ? "sk-thinking" : ""} />
       </div>

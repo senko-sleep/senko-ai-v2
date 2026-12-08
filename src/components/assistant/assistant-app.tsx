@@ -28,6 +28,7 @@ import { createLiveBus } from "./live-view";
 import { createInputChannel, deliverInputBatch, InputTransportError, INPUT_PROTOCOL_VERSION, type BrowserInput } from "@/lib/live-input";
 import { connectLiveStream } from "@/lib/live-wire";
 import * as API from "./api";
+import { companion } from "@/lib/companion/bus";
 import {
   errorFromResponse,
   fromStored,
@@ -1717,6 +1718,45 @@ export default function AssistantApp() {
     return null;
   }, [messages]);
 
+  // The companion and the page lighting follow what the AI is doing and how it feels.
+  const streamingHasText = !!streamingId && !!messages.find((m) => m.id === streamingId)?.content;
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    companion.setAi(busy ? (streamingHasText ? "speaking" : "thinking") : companion.get().ai === "voice" ? "voice" : "idle");
+    if (wasBusy.current && !busy) {
+      const last = [...messages].reverse().find((m) => m.role === "assistant");
+      if (last?.error) companion.pulse("error");
+      else companion.pulse("done");
+    }
+    wasBusy.current = busy;
+  }, [busy, streamingHasText]); // eslint-disable-line react-hooks/exhaustive-deps
+  const lastMood = useMemo(() => [...messages].reverse().find((m) => m.role === "assistant" && !m.pending)?.mood, [messages]);
+  useEffect(() => { companion.setMood(lastMood); }, [lastMood]);
+  useEffect(() => { companion.setMode(mode); }, [mode]);
+  // The room shows what the AI is working on: the request, the page it's on, what it searched for.
+  const streamingMsg = streamingId ? messages.find((m) => m.id === streamingId) : undefined;
+  const lastUserText = busy ? [...messages].reverse().find((m) => m.role === "user")?.content || "" : "";
+  const trailTail = (streamingMsg?.agent?.trail || []).slice(-2).map((t) => (typeof t === "string" ? t : `${t.label} ${t.url || ""}`)).join(" ");
+  const topicText = busy ? [streamingMsg?.search?.query, browser.running ? browser.url : "", trailTail, lastUserText].filter(Boolean).join(" ") : "";
+  const topicKind = browser.running || streamingMsg?.agent ? "browse" : streamingMsg?.search ? "search" : streamingMsg?.codeTask ? "code" : "thinking";
+  useEffect(() => { companion.setTopic(topicText, topicKind); }, [topicText, topicKind]);
+  // New pictures in a reply: the companion notices them.
+  const lastImageCount = useMemo(() => {
+    const m = [...messages].reverse().find((x) => x.role === "assistant");
+    return m ? (m.imageIds?.length || 0) + (m.videos?.length || 0) : 0;
+  }, [messages]);
+  const seenImages = useRef(0);
+  useEffect(() => {
+    if (lastImageCount > seenImages.current) companion.pulse("images");
+    seenImages.current = lastImageCount;
+  }, [lastImageCount]);
+  // Coming from another page with "take me to Agent mode".
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem("senko.wantAgent")) { sessionStorage.removeItem("senko.wantAgent"); changeMode("agent"); }
+    } catch { /* private mode */ }
+  }, []);
+
   const lastAssistantFollowUps = useMemo(() => {
     if (!lastAssistantId || busy) return [];
     const lastMsg = messages.find((m) => m.id === lastAssistantId);
@@ -1790,7 +1830,7 @@ export default function AssistantApp() {
       {sidebarOpen && (
         <>
           <div className="sk-fade fixed inset-0 z-30 bg-black/65 lg:hidden" onClick={() => setSidebarOpen(false)} aria-hidden />
-          <aside className="sk-in fixed inset-y-0 left-0 z-40 w-[236px] lg:static lg:z-auto lg:w-[228px] lg:shrink-0">
+          <aside data-companion-sidebar="" className="sk-in fixed inset-y-0 left-0 z-40 w-[236px] lg:static lg:z-auto lg:w-[228px] lg:shrink-0">
             <Sidebar
               chats={chats}
               activeId={activeId}
@@ -1812,7 +1852,7 @@ export default function AssistantApp() {
       {/* Center Conversation Column */}
       <main className={`sk-conversation flex min-h-0 min-w-0 flex-1 flex-col ${panelOpen ? "sk-conversation-with-browser" : ""}`}>
         {/* Precision Workspace Header */}
-        <header className="@container flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--sk-line)] px-2.5 sm:gap-3 sm:px-4">
+        <header className="sk-topbar @container flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--sk-line)] px-2.5 sm:gap-3 sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-1">
             {!sidebarOpen && (
               <>
@@ -1837,6 +1877,7 @@ export default function AssistantApp() {
                   key={m}
                   type="button"
                   role="radio"
+                  data-companion-target={`mode-${m}`}
                   aria-checked={active}
                   onClick={() => changeMode(m)}
                   disabled={busy}
@@ -2023,8 +2064,8 @@ export default function AssistantApp() {
               />
             </div>
           ) : (
-              <div ref={listRef} onScroll={onListScroll} className="sk-scroll min-h-0 flex-1 overflow-y-auto" aria-live="polite" aria-busy={busy}>
-                <div className="mx-auto w-full max-w-[700px] space-y-5 px-4 pb-6 pt-4 sm:px-6">
+              <div ref={listRef} onScroll={onListScroll} className="sk-scroll sk-chat-list min-h-0 flex-1 overflow-y-auto" aria-live="polite" aria-busy={busy}>
+                <div data-companion-content="" className="mx-auto w-full max-w-[700px] space-y-5 px-4 pb-6 pt-4 sm:px-6">
                   {chatLoading ? (
                     <div className="flex justify-center pt-12 text-[var(--sk-faint)]">
                       <Loader2 className="sk-spin" size={18} aria-label="Loading chat" />
