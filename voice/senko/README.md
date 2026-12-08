@@ -18,7 +18,7 @@ On Windows the app synthesizes speech through installed English System.Speech vo
 
 The fallback runs inside the app's request lifecycle, without requiring a separate gateway process. It therefore survives app restarts. It uses private temporary input/output files, kills the synthesis subprocess on cancellation/timeout, and deletes temporary files afterward. Speech is returned as PCM WAV for desktop and mobile playback. Provider MP3 and other supported encodings are fully decoded with the bundled FFmpeg binary before storage.
 
-`SENKO_VOICE_ENGINE=custom` tries the custom endpoint first, then the configured fallback. `auto` discovers custom, Windows and configured ElevenLabs engines. Set `SENKO_VOICE_FALLBACK=none` for strict custom-only operation; this intentionally fails if the original model is absent. `SENKO_VOICE_WINDOWS=0` disables Windows discovery. Linux/cloud deployments need a configured custom runtime or ElevenLabs credentials; Windows speech cannot run on Linux.
+With `SENKO_VOICE_ENGINE` unset the server uses `auto`: every engine it can actually run, best first (neural hybrid, custom, ElevenLabs, the designed voicebank, Windows). An explicitly chosen engine is tried first with the others behind it, unless `SENKO_VOICE_FALLBACK=none`. `SENKO_VOICE_ENGINE=custom` tries the custom endpoint first, then the configured fallback. `auto` discovers custom, Windows and configured ElevenLabs engines. Set `SENKO_VOICE_FALLBACK=none` for strict custom-only operation; this intentionally fails if the original model is absent. `SENKO_VOICE_WINDOWS=0` disables Windows discovery. Linux/cloud deployments need a configured custom runtime or ElevenLabs credentials; Windows speech cannot run on Linux.
 
 ## Limits
 

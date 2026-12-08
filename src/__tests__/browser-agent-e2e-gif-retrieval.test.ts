@@ -186,6 +186,8 @@ describe("Real Chromium browser E2E — DOM extraction, error recovery, loop pre
       responsive: async () => true,
       recoverPage: vi.fn(),
       viewerCount: () => 0,
+      markInspecting: vi.fn(),
+      backgroundTab: vi.fn(),
     };
     mocks.open.mockResolvedValue(session);
 

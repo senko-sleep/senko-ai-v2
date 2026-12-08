@@ -167,6 +167,16 @@ function isGifUrl(url: string): boolean {
  * Score how well an image matches the user's query and format intent.
  * Returns <= 0 for irrelevant/off-topic results when subject tokens exist.
  */
+/** Engines whose results are already ranked against the query, so a query-filled caption is fair. */
+const TRUSTED_RANKING_ENGINES = new Set(["google", "bing", "ddg", "wallhaven", "danbooru", "gelbooru", "safebooru", "rule34", "e621", "booru"]);
+
+/** True when the caption is just the search query (plus maybe a resolution), not a real description. */
+export function isSyntheticAlt(query: string, alt: string): boolean {
+  const norm = (t: string) => t.toLowerCase().replace(/\b\d{3,5}\s*x\s*\d{3,5}\b/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const a = norm(alt);
+  return a.length > 0 && a === norm(query);
+}
+
 export function scoreImageRelevance(query: string, img: ScrapedImage): number {
   const subjectTokens = extractSubjectTokens(query);
   const wantsGif = GIF_QUERY_RE.test(query);
@@ -187,28 +197,46 @@ export function scoreImageRelevance(query: string, img: ScrapedImage): number {
     decodedSource = img.source || "";
   }
 
-  const altTokensList = tokenize(img.alt || "");
-  const urlTokensList = tokenize(`${decodedPath} ${decodedSource}`);
+  // Some engines have no caption of their own and fill the alt with the query. That says nothing
+  // about the picture, so it only counts for engines whose own ranking already ties it to the query.
+  const syntheticAlt = isSyntheticAlt(query, img.alt || "");
+  const trustedRanking = TRUSTED_RANKING_ENGINES.has(img.engine);
+  const altText = syntheticAlt && !trustedRanking ? "" : img.alt || "";
+
+  const altTokensList = tokenize(altText);
+  const pathTokensList = tokenize(decodedPath);
+  const sourceTokensList = tokenize(decodedSource);
   const altTokens = new Set(altTokensList);
   const altStems = new Set(altTokensList.map(stemToken));
-  const urlTokens = new Set(urlTokensList);
-  const urlStems = new Set(urlTokensList.map(stemToken));
+  const pathTokens = new Set(pathTokensList);
+  const pathStems = new Set(pathTokensList.map(stemToken));
+  const sourceTokens = new Set(sourceTokensList);
+  const sourceStems = new Set(sourceTokensList.map(stemToken));
 
   let altMatches = 0;
   let urlMatches = 0;
   let anyMatches = 0;
+  let strongMatches = 0;
   for (const token of subjectTokens) {
     const inAlt = tokenMatchesHaystack(token, altTokens, altStems);
-    const inUrl = tokenMatchesHaystack(token, urlTokens, urlStems);
+    const inPath = tokenMatchesHaystack(token, pathTokens, pathStems);
+    const inSource = tokenMatchesHaystack(token, sourceTokens, sourceStems);
     if (inAlt) altMatches++;
-    if (inUrl) urlMatches++;
-    if (inAlt || inUrl) anyMatches++;
+    if (inPath || inSource) urlMatches++;
+    if (inAlt || inPath) strongMatches++;
+    if (inAlt || inPath || inSource) anyMatches++;
   }
 
   // Strict irrelevance gate: if the query has real subject words and ZERO appear
   // in alt, URL path, or source, mark it irrelevant so random unrelated results are filtered out.
   if (subjectTokens.length > 0 && anyMatches === 0) {
     return -10;
+  }
+
+  // Only the page it came from mentions the subject (a fan site's banner, an unrelated stock photo,
+  // a quote card): nothing about the image itself does. Keep it as a last-resort fallback only.
+  if (subjectTokens.length > 0 && strongMatches === 0) {
+    return -3;
   }
 
   const coverage = subjectTokens.length > 0 ? anyMatches / subjectTokens.length : 1;

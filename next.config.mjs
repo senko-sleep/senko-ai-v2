@@ -8,6 +8,9 @@ const nextConfig = {
   outputFileTracingIncludes: {
     "/api/tts": ["./scripts/windows-voice.ps1", "./scripts/senko-voice*.mjs", "./scripts/senko-hybrid.py", "./voice/senko/*.json", "./node_modules/@echogarden/espeak-ng-emscripten/**/*", "./node_modules/ffmpeg-static/ffmpeg*"],
     "/api/chat": ["./scripts/windows-voice.ps1", "./scripts/senko-voice*.mjs", "./scripts/senko-hybrid.py", "./voice/senko/*.json", "./node_modules/@echogarden/espeak-ng-emscripten/**/*", "./node_modules/ffmpeg-static/ffmpeg*"],
+    // Chat replies and voice regeneration render speech too (src/lib/server/reply.ts, voice-production.ts).
+    "/api/chats/[id]/messages": ["./scripts/windows-voice.ps1", "./scripts/senko-voice*.mjs", "./scripts/senko-hybrid.py", "./voice/senko/*.json", "./node_modules/@echogarden/espeak-ng-emscripten/**/*", "./node_modules/ffmpeg-static/ffmpeg*"],
+    "/api/chats/[id]/messages/[messageId]/voice": ["./scripts/windows-voice.ps1", "./scripts/senko-voice*.mjs", "./scripts/senko-hybrid.py", "./voice/senko/*.json", "./node_modules/@echogarden/espeak-ng-emscripten/**/*", "./node_modules/ffmpeg-static/ffmpeg*"],
   },
   // Lets a second dev server (e.g. for screenshot tests) run beside the main one.
   ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),

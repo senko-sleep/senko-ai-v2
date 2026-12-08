@@ -28,7 +28,7 @@ import { createLiveBus } from "./live-view";
 import { createInputChannel, deliverInputBatch, InputTransportError, INPUT_PROTOCOL_VERSION, type BrowserInput } from "@/lib/live-input";
 import { connectLiveStream } from "@/lib/live-wire";
 import * as API from "./api";
-import { companion } from "@/lib/companion/bus";
+import { companion, emoteFromText, isStoryRequest, newThoughtLines } from "@/lib/companion/bus";
 import {
   errorFromResponse,
   fromStored,
@@ -1113,6 +1113,12 @@ export default function AssistantApp() {
           : { ...EMPTY_BROWSER, running: true, status: "Starting…", outcome: "running" }
       );
       const trail: { label: string; url?: string }[] = [];
+      // What the bubble has already carried into the chat this run (events repeat the full list).
+      const carried = new Set<string>([
+        ...(messagesRef.current.find((m) => m.id === replyId)?.imageIds || []),
+        ...(messagesRef.current.find((m) => m.id === replyId)?.videos || []).map((v) => v.src),
+      ]);
+      const fresh = (key: string) => (carried.has(key) ? false : (carried.add(key), true));
       const end = (outcome: "done" | "stopped" | "error", url?: string) =>
         setBrowser((b) => ({
           ...b,
@@ -1131,7 +1137,7 @@ export default function AssistantApp() {
         // On Vercel the browser runs on an on-demand computer: wake it first (instant if up).
         const slow = setTimeout(() => setBrowser((b) => ({ ...b, status: "Starting the agent computer…" })), 800);
         try {
-          const version = await API.ensureAgentHost();
+          const version = await API.ensureAgentHost((sec) => setBrowser((b) => ({ ...b, status: `Starting the agent computer… ${sec}s` })));
           // The host may have renewed since the last task. Do not keep watching
           // or sending input to the old, still-running browser computer.
           const renewed = agentHostVersion.current !== undefined && agentHostVersion.current !== version;
@@ -1144,7 +1150,7 @@ export default function AssistantApp() {
         } finally {
           clearTimeout(slow);
         }
-        setBrowser((b) => (b.status === "Starting the agent computer…" || b.status === "Starting…" ? { ...b, status: "Opening the browser…" } : b));
+        setBrowser((b) => (b.status.startsWith("Starting the agent computer…") || b.status === "Starting…" ? { ...b, status: "Opening the browser…" } : b));
         const res = await fetch(`/api/chats/${chatId}/agent`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1184,12 +1190,19 @@ export default function AssistantApp() {
               patch(replyId, (m) => ({ ...m, agent: { ...m.agent!, trail: trail.filter(Boolean) } }));
               break;
             }
-            case "videos":
-              patch(replyId, (m) => ({ ...m, videos: (e.videos as Msg["videos"]) || m.videos }));
+            case "videos": {
+              const vids = (e.videos as Msg["videos"]) || [];
+              // The bubble carries each new one over from the browser.
+              companion.carry(vids.filter((v) => fresh(v.src)).map((v) => ({ key: v.src, kind: "video" as const, src: v.poster, label: v.title })));
+              patch(replyId, (m) => ({ ...m, videos: vids.length ? vids : m.videos }));
               break;
-            case "images":
-              patch(replyId, (m) => ({ ...m, imageIds: [...new Set([...(m.imageIds || []), ...((e.imageIds as string[]) || [])])] }));
+            }
+            case "images": {
+              const ids = (e.imageIds as string[]) || [];
+              companion.carry(ids.filter((id) => fresh(id)).map((id) => ({ key: id, kind: "image" as const, src: `/api/uploads/${id}` })));
+              patch(replyId, (m) => ({ ...m, imageIds: [...new Set([...(m.imageIds || []), ...ids])] }));
               break;
+            }
             case "done": {
               finished = true;
               const url = e.url ? String(e.url) : "";
@@ -1740,6 +1753,47 @@ export default function AssistantApp() {
   const topicText = busy ? [streamingMsg?.search?.query, browser.running ? browser.url : "", trailTail, lastUserText].filter(Boolean).join(" ") : "";
   const topicKind = browser.running || streamingMsg?.agent ? "browse" : streamingMsg?.search ? "search" : streamingMsg?.codeTask ? "code" : "thinking";
   useEffect(() => { companion.setTopic(topicText, topicKind); }, [topicText, topicKind]);
+  // It makes the faces it types: scan each new stretch of the reply (cut at a space, so a ">///<"
+  // is never split) and show the strongest emote in it for a moment.
+  const emoteScan = useRef<{ id: string | null; at: number }>({ id: null, at: 0 });
+  const streamingText = streamingMsg?.content || "";
+  useEffect(() => {
+    const scan = emoteScan.current;
+    if (!streamingId) return;
+    if (scan.id !== streamingId) { scan.id = streamingId; scan.at = 0; }
+    const cut = streamingText.lastIndexOf(" ");
+    if (cut <= scan.at || cut - scan.at < 12) return;
+    companion.emote(emoteFromText(streamingText.slice(scan.at, cut)));
+    scan.at = cut;
+  }, [streamingId, streamingText]);
+  useEffect(() => {
+    // The reply finished: whatever it said last (not yet scanned) still gets its face.
+    if (busy) return;
+    const scan = emoteScan.current;
+    const last = [...messages].reverse().find((m) => m.role === "assistant" && m.id === scan.id);
+    if (last?.content && scan.at < last.content.length) companion.emote(emoteFromText(last.content.slice(scan.at)), 3200);
+    if (last) scan.at = last.content?.length || 0;
+  }, [busy]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Its train of thought for the room: reasoning as it streams, the steps it takes, what it searches.
+  const thoughtScan = useRef<{ id: string | null; at: number }>({ id: null, at: 0 });
+  const streamingThoughts = streamingMsg?.thoughts || "";
+  useEffect(() => {
+    const scan = thoughtScan.current;
+    if (!streamingId) return;
+    if (scan.id !== streamingId) { scan.id = streamingId; scan.at = 0; }
+    const { lines, next } = newThoughtLines(streamingThoughts, scan.at);
+    scan.at = next;
+    for (const line of lines.slice(-3)) companion.think(line, topicKind);
+  }, [streamingId, streamingThoughts]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stepLabel = streamingMsg ? [...(streamingMsg.miniAgentSteps || [])].reverse().find((s) => s.status === "running")?.label || streamingMsg.miniAgentLabel || "" : "";
+  useEffect(() => { if (stepLabel) companion.think(stepLabel, "search"); }, [stepLabel]);
+  const searchQuery = streamingMsg?.search?.query || "";
+  useEffect(() => { if (searchQuery) companion.think(`searching “${searchQuery}”`, "search"); }, [searchQuery]);
+  const trailLast = (() => { const tr = streamingMsg?.agent?.trail || []; const l = tr[tr.length - 1]; return l ? (typeof l === "string" ? l : l.label) : ""; })();
+  useEffect(() => { if (trailLast) companion.think(trailLast, "browse"); }, [trailLast]);
+  // Bedtime stories get their own look (a nightcap) while it tells them.
+  const lastUserRequest = useMemo(() => [...messages].reverse().find((m) => m.role === "user")?.content || "", [messages]);
+  useEffect(() => { companion.setActivity(isStoryRequest(lastUserRequest) ? "story" : null); }, [lastUserRequest]);
   // New pictures in a reply: the companion notices them.
   const lastImageCount = useMemo(() => {
     const m = [...messages].reverse().find((x) => x.role === "assistant");

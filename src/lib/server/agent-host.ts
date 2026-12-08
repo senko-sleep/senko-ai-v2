@@ -11,6 +11,20 @@ import { INPUT_PROTOCOL_VERSION } from "@/lib/live-input";
 export const SNAPSHOT_KEY = "agent_host.snapshot";
 const CURRENT_KEY = "agent_host.current";
 const LOCK_KEY = "agent_host.lock";
+/** A host that was started but isn't answering yet. Kept so the next request picks it up instead of starting another. */
+const BOOTING_KEY = "agent_host.booting";
+/** Why the last start failed, so the app can say so instead of spinning. */
+const LAST_ERROR_KEY = "agent_host.last_error";
+/** How long a starting host gets before it's given up on. */
+const BOOT_GRACE_MS = 4 * 60_000;
+
+interface BootingHost extends AgentHost { startedAt: number }
+
+/** A start that can still finish: the request ran out of time, not the computer. */
+export class HostStarting extends Error {
+  status = 503;
+  constructor(message = "The agent computer is still starting…") { super(message); }
+}
 
 export interface AgentHost {
   name: string;
@@ -125,35 +139,76 @@ function creds(): { token: string; teamId: string; projectId: string } | Record<
   return token && teamId && projectId ? { token, teamId, projectId } : {};
 }
 
-async function boot(snapshotId: string, onStatus?: (text: string) => void): Promise<AgentHost> {
+/** Start a host from the snapshot and record it right away, before waiting for it to answer. */
+async function start(snapshotId: string, onStatus?: (text: string) => void): Promise<BootingHost> {
   const { Sandbox } = await sdk();
   const name = `senko-agent-${Date.now().toString(36)}`;
   onStatus?.("Starting the agent computer…");
-  const sb = await Sandbox.create({
-    ...creds(),
-    name,
-    region: HOST_REGION() as never,
-    source: { type: "snapshot", snapshotId },
-    resources: { vcpus: Math.max(1, Number(process.env.AGENT_HOST_VCPUS || 2)) },
-    timeout: LIFETIME_MS(),
-    ports: [PORT],
-    env: hostEnv(),
-  });
+  let sb;
+  try {
+    sb = await Sandbox.create({
+      ...creds(),
+      name,
+      region: HOST_REGION() as never,
+      source: { type: "snapshot", snapshotId },
+      resources: { vcpus: Math.max(1, Number(process.env.AGENT_HOST_VCPUS || 2)) },
+      timeout: LIFETIME_MS(),
+      ports: [PORT],
+      env: hostEnv(),
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/snapshot/i.test(msg) && /not.?found|expired|deleted|404/i.test(msg)) {
+      throw new Error("The agent computer's saved image is gone. Run `node scripts/agent-host-snapshot.mjs` once to make a new one (see SETUP.md).");
+    }
+    throw new Error(`Couldn't start the agent computer: ${msg.split("\n")[0].slice(0, 240)}`);
+  }
   const url = sb.domain(PORT).replace(/\/$/, "");
   await sb.runCommand({
     cmd: "sh",
     args: ["-c", `cd ${APP_DIR} && exec node node_modules/next/dist/bin/next start -H 0.0.0.0 -p ${PORT} > /tmp/next.log 2>&1`],
     detached: true,
   });
-  onStatus?.("Starting the browser…");
-  const deadline = Date.now() + 90_000;
-  while (Date.now() < deadline && !(await healthy(url, 2000))) await new Promise((r) => setTimeout(r, 700));
-  if (!(await healthy(url))) {
-    const log = await sb.readFileToBuffer({ path: "/tmp/next.log" }).catch(() => null);
-    await sb.stop().catch(() => {});
-    throw new Error(`The agent computer didn't start.${log ? `\n${log.toString("utf8").slice(-800)}` : ""}`);
+  const host: BootingHost = { name, url, snapshotId, region: HOST_REGION(), expiresAt: Date.now() + LIFETIME_MS() - 30_000, startedAt: Date.now() };
+  await kvSet(BOOTING_KEY, host);
+  return host;
+}
+
+/** The tail of a host's server log, to explain why it didn't come up. */
+async function hostLog(name: string): Promise<string> {
+  try {
+    const { Sandbox } = await sdk();
+    const sb = await Sandbox.get({ ...creds(), name });
+    const log = await sb.readFileToBuffer({ path: "/tmp/next.log" });
+    return log ? log.toString("utf8").slice(-800) : "";
+  } catch {
+    return "";
   }
-  return { name, url, snapshotId, region: HOST_REGION(), expiresAt: Date.now() + LIFETIME_MS() - 30_000 };
+}
+
+/** Wait (within this request's time) for a starting host to answer; promote it once it does. */
+async function settle(host: BootingHost, deadline: number, onStatus?: (text: string) => void): Promise<AgentHost | null> {
+  onStatus?.("Starting the browser…");
+  while (Date.now() < deadline) {
+    if (await healthy(host.url, 2000)) {
+      const ready: AgentHost = { name: host.name, url: host.url, snapshotId: host.snapshotId, region: host.region, expiresAt: host.expiresAt };
+      await kvSet(CURRENT_KEY, ready);
+      await q("DELETE FROM app_kv WHERE key = $1", [BOOTING_KEY]).catch(() => {});
+      await q("DELETE FROM app_kv WHERE key = $1", [LAST_ERROR_KEY]).catch(() => {});
+      g.__agentHost = { host: ready, at: Date.now() };
+      return ready;
+    }
+    await new Promise((r) => setTimeout(r, 900));
+  }
+  return null;
+}
+
+/** A starting host that ran out of grace: stop it, remember why, and let the next request try again. */
+async function abandon(host: BootingHost) {
+  const log = await hostLog(host.name);
+  await kvSet(LAST_ERROR_KEY, { at: Date.now(), message: `The agent computer didn't start.${log ? `\n${log}` : ""}` });
+  await q("DELETE FROM app_kv WHERE key = $1", [BOOTING_KEY]).catch(() => {});
+  void stopHost(host.name);
 }
 
 async function stopHost(name: string) {
@@ -167,43 +222,59 @@ async function stopHost(name: string) {
 }
 
 /**
- * Make sure an agent host is running and has time left; boots one if needed.
- * Safe to call from many requests at once (one boots, the rest wait for it).
+ * Make sure an agent host is running and has time left; starts one if needed.
+ * Safe to call from many requests at once (one starts it, the rest wait for it), and safe to be
+ * cut off by the platform's request time limit: a host that's still starting is recorded, and the
+ * next request waits for that one instead of starting over.
  */
 export async function ensureHost(onStatus?: (text: string) => void): Promise<AgentHost> {
   const snap = await kvGet<{ snapshotId: string }>(SNAPSHOT_KEY);
   if (!snap?.snapshotId) {
     throw new Error("The agent computer isn't set up yet. Run `node scripts/agent-host-snapshot.mjs` once (see SETUP.md).");
   }
-  const deadline = Date.now() + 150_000;
+  // Leave headroom under the platform's limit so we answer (503: keep trying) instead of being killed.
+  const budget = Math.max(20_000, Math.min(150_000, (Number(process.env.AGENT_HOST_WAIT_SEC) || 50) * 1000));
+  const deadline = Date.now() + budget;
   const owner = Math.random().toString(36).slice(2);
+  const usable = (h: AgentHost | null) => !!h && h.snapshotId === snap.snapshotId && (h.region || "iad1") === HOST_REGION() && h.expiresAt - Date.now() > RENEW_BEFORE_MS;
   while (Date.now() < deadline) {
     const cur = await kvGet<AgentHost>(CURRENT_KEY);
-    const fresh = cur && cur.snapshotId === snap.snapshotId && (cur.region || "iad1") === HOST_REGION() && cur.expiresAt - Date.now() > RENEW_BEFORE_MS;
-    if (cur && fresh && (await healthy(cur.url))) {
+    if (cur && usable(cur) && (await healthy(cur.url))) {
       g.__agentHost = { host: cur, at: Date.now() };
       return cur;
     }
+    // One is already on its way up (maybe started by a request that timed out): wait for it.
+    const booting = await kvGet<BootingHost>(BOOTING_KEY);
+    if (booting && usable(booting)) {
+      if (Date.now() - booting.startedAt < BOOT_GRACE_MS) {
+        const ready = await settle(booting, Math.min(deadline, booting.startedAt + BOOT_GRACE_MS), onStatus);
+        if (ready) return ready;
+        continue;
+      }
+      // It never answered: stop it and say why, rather than quietly starting another forever.
+      await abandon(booting);
+      break;
+    }
     if (await tryLock(owner)) {
       try {
-        // Someone may have finished booting while we waited for the lock.
         const again = await kvGet<AgentHost>(CURRENT_KEY);
-        if (again && again.snapshotId === snap.snapshotId && (again.region || "iad1") === HOST_REGION() && again.expiresAt - Date.now() > RENEW_BEFORE_MS && (await healthy(again.url))) {
-          return again;
-        }
-        const host = await boot(snap.snapshotId, onStatus);
-        await kvSet(CURRENT_KEY, host);
-        g.__agentHost = { host, at: Date.now() };
+        if (again && usable(again) && (await healthy(again.url))) return again;
+        if (await kvGet<BootingHost>(BOOTING_KEY)) continue; // someone else got there first
+        const host = await start(snap.snapshotId, onStatus);
         // The old host keeps serving tasks already running on it until it expires;
         // stop it early only if it was broken.
         if (again && !(await healthy(again.url, 1500))) void stopHost(again.name);
-        return host;
+        const ready = await settle(host, deadline, onStatus);
+        if (ready) return ready;
       } finally {
         await unlock(owner).catch(() => {});
       }
+      continue;
     }
     onStatus?.("Starting the agent computer…");
     await new Promise((r) => setTimeout(r, 1500));
   }
-  throw new Error("The agent computer took too long to start. Try again.");
+  const last = await kvGet<{ at: number; message: string }>(LAST_ERROR_KEY);
+  if (last && Date.now() - last.at < 5 * 60_000) throw new Error(last.message);
+  throw new HostStarting();
 }

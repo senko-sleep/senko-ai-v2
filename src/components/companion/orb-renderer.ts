@@ -57,6 +57,12 @@ export interface OrbLook {
   agent: number;
   /** 0..1 the right eye closes in a happy arc. */
   wink: number;
+  /** 0..1 eyes squeezed shut into "> <" (flustered, ">///<"). */
+  squeeze: number;
+  /** 0..1 round reading glasses (while it looks things up). */
+  glasses: number;
+  /** 0..1 a nightcap and a few stars (bedtime stories). */
+  cap: number;
   /** Body size (0 while popped, 1 normally). */
   bodyS: number;
   /** Burst ring progress 0..1, or below 0 for none. */
@@ -75,7 +81,7 @@ precision highp float;
 varying vec2 uv;
 uniform float t, wob, tilt, openL, openR, smile, eyeS, skew, mouth, energy, bright, aspect;
 uniform float blush, anger, sadness, love, curve, mouthShow, tear, pointDir, pointAmt;
-uniform float lid, smirk, dizzy, agent, wink, bodyS, popRing, view;
+uniform float lid, smirk, dizzy, agent, wink, bodyS, popRing, view, glasses, cap, squeeze;
 uniform vec3 drops[8];
 uniform vec2 scale, look;
 uniform vec3 cA, cB, cC;
@@ -102,6 +108,15 @@ float heart(vec2 p){
 }
 
 float box(vec2 p, vec2 b, float r){ vec2 d = abs(p) - b + r; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; }
+// A "<" chevron opening to the right (mirror x for ">"), for squeezed-shut eyes.
+float chevron(vec2 p){
+  vec2 a = vec2(-0.075, 0.0), b1 = vec2(0.06, 0.07), b2 = vec2(0.06, -0.07);
+  vec2 pa = p - a;
+  vec2 e1 = b1 - a, e2 = b2 - a;
+  float d1 = length(pa - e1 * clamp(dot(pa, e1) / dot(e1, e1), 0.0, 1.0));
+  float d2 = length(pa - e2 * clamp(dot(pa, e2) / dot(e2, e2), 0.0, 1.0));
+  return min(d1, d2) - 0.024;
+}
 // Spiral for dizzy eyes.
 float spiral(vec2 p, float t){
   float r = length(p), a = atan(p.y, p.x);
@@ -231,6 +246,9 @@ void main(){
     float hs = 0.21 * (1.0 + 0.09 * sin(t * 7.0));
     dl = mix(dl, heart(pl / hs + vec2(0.0, 0.5)) * hs, love);
     dr = mix(dr, heart(pr / hs + vec2(0.0, 0.5)) * hs, love);
+    // Squeezed shut: ">" on the left, "<" on the right.
+    dl = mix(dl, chevron(pl * vec2(-1.0, 1.0)), squeeze);
+    dr = mix(dr, chevron(pr), squeeze);
     dl = mix(dl, spiral(pl, t), dizzy);
     dr = mix(dr, spiral(pr * vec2(-1.0, 1.0), t), dizzy);
     float d = min(dl, dr);
@@ -257,10 +275,10 @@ void main(){
     // Cheeks: a soft pink glow with tiny blush strokes.
     vec2 ch = q - vec2(look.x * 0.14, look.y * 0.1);
     vec2 c1 = (ch - vec2(-0.37, -0.1)) * vec2(1.0, 1.7), c2 = (ch - vec2(0.37, -0.1)) * vec2(1.0, 1.7);
-    float cheek = smoothstep(0.13, 0.0, length(c1)) + smoothstep(0.13, 0.0, length(c2));
-    float strokes = smoothstep(0.32, 0.1, abs(fract((ch.x * 0.8 + ch.y) * 22.0) - 0.5)) * (smoothstep(0.08, 0.03, length(c1)) + smoothstep(0.08, 0.03, length(c2)));
-    float bl = clamp(cheek * 0.7 + strokes * 0.35, 0.0, 1.0) * blush;
-    col = mix(col, vec3(1.0, 0.45, 0.62), bl);
+    float cheek = smoothstep(0.17, 0.0, length(c1)) + smoothstep(0.17, 0.0, length(c2));
+    float strokes = smoothstep(0.32, 0.1, abs(fract((ch.x * 0.8 + ch.y) * 22.0) - 0.5)) * (smoothstep(0.11, 0.04, length(c1)) + smoothstep(0.11, 0.04, length(c2)));
+    float bl = clamp(cheek * 0.85 + strokes * 0.6, 0.0, 1.0) * blush;
+    col = mix(col, vec3(1.0, 0.42, 0.6), bl);
     feat = max(feat, bl * 0.8);
 
     // A tear rolling down from the left eye.
@@ -304,6 +322,64 @@ void main(){
     float a = smoothstep(1.0, 0.965, rE);
     alpha = max(alpha, max(a * (0.66 + fres * 0.34), feat * a));
   }
+  // Accessories ride on the body (they tilt and squash with it) and fade in and out.
+  float wear = smoothstep(0.6, 0.95, bodyS);
+  // Reading glasses: two round rims and a bridge, with a glint that slides across the lenses.
+  if (glasses * wear > 0.01 && rE < 1.02) {
+    vec2 gc = q - vec2(look.x * 0.09, 0.075 + look.y * 0.07);
+    vec2 g1 = gc - vec2(-0.27, 0.0), g2 = gc - vec2(0.27, 0.0);
+    float rim = min(abs(length(g1) - 0.18), abs(length(g2) - 0.18)) - 0.016;
+    vec2 bp = gc - vec2(0.0, 0.035 - 0.02 * abs(gc.x) * 8.0);
+    float bridge = max(abs(bp.y) - 0.012, abs(gc.x) - 0.095);
+    float frame = smoothstep(0.008, -0.004, min(rim, bridge)) * glasses * wear;
+    float lens = (smoothstep(0.185, 0.165, length(g1)) + smoothstep(0.185, 0.165, length(g2)));
+    float glint = smoothstep(0.022, 0.0, abs(gc.x + gc.y * 0.9 - 0.62 * sin(t * 0.8) + 0.05)) * lens;
+    col = mix(col, col * 0.9 + vec3(0.55, 0.62, 0.8) * 0.08, lens * glasses * wear * 0.6);
+    col += vec3(0.85, 0.92, 1.0) * glint * glasses * wear * 0.35;
+    col = mix(col, vec3(0.98, 0.86, 0.66), frame * 0.92);
+    alpha = max(alpha, frame);
+  }
+  // Nightcap: a soft floppy cone with a fluffy band and pompom, and a few stars twinkling near it.
+  if (cap * wear > 0.01) {
+    float tip = sin(t * 1.3) * 0.04;
+    // It rises off the crown to a soft peak, then flops over to the right.
+    vec2 A = vec2(-0.08, 0.86), C = vec2(0.22, 1.42), B = vec2(0.86, 1.08 + tip);
+    vec2 p1 = q - A, e1 = C - A;
+    float h1 = clamp(dot(p1, e1) / dot(e1, e1), 0.0, 1.0);
+    float s1 = length(p1 - e1 * h1) - mix(0.5, 0.2, h1);
+    vec2 p2 = q - C, e2 = B - C;
+    float h2 = clamp(dot(p2, e2) / dot(e2, e2), 0.0, 1.0);
+    float s2 = length(p2 - e2 * h2) - mix(0.2, 0.06, h2);
+    float cone = smin(s1, s2, 0.12);
+    float h = mix(h1 * 0.5, 0.5 + h2 * 0.5, step(s2, s1));
+    // The brim follows the curve of the head.
+    float brimY = 0.6 + 0.08 * q.x + 0.1 * (1.0 - q.x * q.x / 0.64);
+    float dome = max(r - 1.035, brimY - q.y);
+    float body = min(max(cone, brimY - 0.04 - q.y), dome);
+    float band = max(abs(q.y - brimY) - 0.065, r - 1.08);
+    vec2 pp = q - (B + vec2(0.05, -0.08));
+    float fluff = 0.012 * sin(atan(pp.y, pp.x) * 9.0 + t);
+    float pom = length(pp) - 0.12 - fluff;
+    float stripes = smoothstep(0.35, 0.65, fract(h * 4.0 + q.x * 0.6));
+    vec3 capCol = mix(vec3(0.24, 0.24, 0.55), vec3(0.32, 0.3, 0.66), stripes) * (0.85 + 0.25 * smoothstep(-0.4, 0.6, q.x - q.y + 1.0));
+    vec3 fluffCol = vec3(0.86, 0.84, 0.93);
+    float mBody = smoothstep(0.01, -0.004, body) * cap * wear;
+    float mBand = smoothstep(0.01, -0.004, band) * cap * wear;
+    float mPom = smoothstep(0.01, -0.004, pom) * cap * wear;
+    col = mix(col, capCol, mBody);
+    col = mix(col, fluffCol * (0.88 + 0.12 * noise(q * 40.0)), max(mBand, mPom));
+    alpha = max(alpha, max(mBody, max(mBand, mPom)));
+    // Stars.
+    for (int i = 0; i < 3; i++) {
+      float fi = float(i);
+      vec2 sp = q - vec2(-0.95 + fi * 0.32, 1.05 - fi * 0.28 + sin(t * 0.7 + fi) * 0.04);
+      float tw = 0.5 + 0.5 * sin(t * 2.3 + fi * 2.1);
+      vec2 sa = abs(sp);
+      float star = smoothstep(0.012, 0.0, min(sa.x * 6.0 + sa.y, sa.y * 6.0 + sa.x) - 0.05 * tw - 0.012);
+      col += vec3(1.0, 0.92, 0.7) * star * cap * wear;
+      alpha = max(alpha, star * cap * wear * 0.9);
+    }
+  }
   col *= bright;
   gl_FragColor = vec4(col * alpha + col * (1.0 - alpha) * 0.0, alpha);
 }`;
@@ -339,7 +415,7 @@ export class OrbRenderer {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     for (const name of ["t", "wob", "tilt", "openL", "openR", "smile", "eyeS", "skew", "mouth", "energy", "bright", "aspect", "scale", "look", "cA", "cB", "cC",
-      "blush", "anger", "sadness", "love", "curve", "mouthShow", "tear", "pointDir", "pointAmt", "lid", "smirk", "dizzy", "agent", "wink", "bodyS", "popRing", "view", "drops"]) {
+      "blush", "anger", "sadness", "love", "curve", "mouthShow", "tear", "pointDir", "pointAmt", "lid", "smirk", "dizzy", "agent", "wink", "bodyS", "popRing", "view", "drops", "glasses", "cap", "squeeze"]) {
       this.u[name] = gl.getUniformLocation(prog, name);
     }
     gl.enable(gl.BLEND);
@@ -365,7 +441,7 @@ export class OrbRenderer {
     f("mouth", o.mouth); f("energy", o.energy); f("bright", o.bright); f("aspect", 1);
     f("blush", o.blush); f("anger", o.anger); f("sadness", o.sad); f("love", o.love);
     f("curve", o.curve); f("mouthShow", o.mouthShow); f("tear", o.tear); f("pointDir", o.pointDir); f("pointAmt", o.pointAmt);
-    f("lid", o.lid); f("smirk", o.smirk); f("dizzy", o.dizzy); f("agent", o.agent); f("wink", o.wink);
+    f("lid", o.lid); f("smirk", o.smirk); f("dizzy", o.dizzy); f("agent", o.agent); f("wink", o.wink); f("glasses", o.glasses); f("cap", o.cap); f("squeeze", o.squeeze);
     f("bodyS", o.bodyS); f("popRing", o.popRing); f("view", o.view);
     gl.uniform3fv(this.u.drops, o.drops);
     gl.uniform2f(this.u.scale, o.sx, o.sy);

@@ -12,7 +12,7 @@
  */
 
 import { useEffect, useRef } from "react";
-import { companion } from "@/lib/companion/bus";
+import { companion, type Thought } from "@/lib/companion/bus";
 
 const GLYPHS = "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン0123456789+*=#@&%<>{}";
 /** The dust takes on the companion's feeling: hearts when it's smitten, rain when it's sad… */
@@ -26,7 +26,14 @@ const MOOD_DUST: Partial<Record<string, { set: string; speed: number; fall?: boo
   sleepy: { set: "zZz…", speed: 0.4 },
   thinking: { set: "01{}<>=+?アカサ", speed: 1.2 },
 };
-const KIND_MARK: Record<string, string> = { search: "", browse: "", code: "</> ", image: "", thinking: "" };
+/** Lines for when it's busy but hasn't said what it's thinking: about the request, never repeated. */
+const FALLBACK: Record<string, string[]> = {
+  thinking: ["thinking about {a}", "how do {a} and {b} fit together?", "what matters most about {a}?", "checking I've got {a} right", "finding the words for {b}", "something cozy about {a}…", "what would help most here?"],
+  search: ["searching {a} {b}", "which results are really about {a}?", "comparing what sources say on {b}", "skimming for {a}", "is this one up to date?"],
+  browse: ["reading {host}", "looking for {a} on the page", "following a promising link", "noting what's useful about {b}"],
+  code: ["sketching the {a} part", "checking the edge cases", "tracing how {a} flows", "does {b} need a test?"],
+  image: ["looking for pictures of {a}", "do these really show {a}?", "picking the clearest {b}"],
+};
 
 type Rgb = [number, number, number];
 type Light = { x: number; y: number; r: number; c: Rgb; a: number };
@@ -95,9 +102,44 @@ export default function AuroraBackdrop() {
       sp: 0.004 + Math.random() * 0.012, ph: Math.random() * 6.28, swap: performance.now() + Math.random() * 4000,
     }));
     // Words the AI is working with, assembling out of the dust as a small linked graph.
-    type Word = { text: string; x: number; y: number; born: number; life: number; c: number };
+    type Word = { text: string; lines: string[]; x: number; y: number; born: number; life: number; c: number };
     const words: Word[] = [];
-    let nextWord = 0, wordIdx = 0, lastTopic = "";
+    let nextWord = 0, lastTopic = "", lastReal = 0;
+    const used = new Set<string>();
+    const pending: Thought[] = [];
+    const offThought = companion.onThought((th) => {
+      lastReal = th.at;
+      if (pending.length > 3) pending.shift(); // keep up with it: old lines give way to new ones
+      pending.push(th);
+    });
+    // Typing: ripples under the composer, finished words floating up.
+    const ripples: { x: number; born: number; c: number }[] = [];
+    const ghosts: { text: string; x: number; y: number; born: number; c: number; dir: number }[] = [];
+    let lastKey = 0, lastText = "";
+    const offKey = companion.onKey((k) => {
+      const box = document.querySelector<HTMLElement>("[data-companion-perch]")?.getBoundingClientRect();
+      if (!box || !box.width) return;
+      const now = k.at;
+      const grew = k.text.length > lastText.length;
+      if (now - lastKey > 90) {
+        lastKey = now;
+        const caret = Math.min(1, (k.text.split("\n").pop() || "").length / 70);
+        ripples.push({ x: (box.left + 40 + caret * (box.width - 80)) / innerWidth, born: now, c: ripples.length % 3 });
+        if (ripples.length > 6) ripples.shift();
+      }
+      // A word was just finished (a space or punctuation after it).
+      if (grew && /[\s,.!?]$/.test(k.text)) {
+        const w = (k.text.trim().match(/([\p{L}\p{N}'-]{3,})[,.!?]*$/u)?.[1] || "").slice(0, 18);
+        if (w && !ghosts.some((gh) => gh.text === w)) {
+          // Out past the composer's ends, so it never drifts over the conversation.
+          const right = ghosts.length % 2 === 0;
+          const gx = right ? box.right + 30 + Math.random() * 40 : box.left - 30 - Math.random() * 40;
+          ghosts.push({ text: w, x: gx / innerWidth, y: (box.top + box.height * (0.2 + Math.random() * 0.6)) / innerHeight, born: now, c: Math.floor(Math.random() * 3), dir: right ? 1 : -1 });
+          if (ghosts.length > 5) ghosts.shift();
+        }
+      }
+      lastText = k.text;
+    });
     const pointer = { x: 0.5, y: 0.7, tx: 0.5, ty: 0.7 };
     const onMove = (e: PointerEvent) => { pointer.tx = e.clientX / innerWidth; pointer.ty = e.clientY / innerHeight; };
     window.addEventListener("pointermove", onMove, { passive: true });
@@ -191,6 +233,13 @@ export default function AuroraBackdrop() {
         { x: cx + 0.2 + Math.cos(t * 0.19) * 0.05 + (pointer.x - 0.5) * 0.06, y: cy + 0.04 + Math.sin(t * 0.23) * 0.04, r: 0.36, c: colors[1], a: 0.2 * roomDim },
         { x: 0.5 + Math.sin(t * 0.07) * 0.35, y: 0.12 + Math.cos(t * 0.09) * 0.08, r: 0.45, c: colors[2], a: 0.1 * roomDim },
       ];
+      // Agent mode's browser window gets the room's light too, so it sits in the room rather than on top.
+      const win = document.querySelector<HTMLElement>(".sk-browser-panel")?.getBoundingClientRect();
+      if (win && win.width > 120 && win.height > 120) {
+        const working = companion.get().ai !== "idle";
+        lights.push({ x: (win.left + win.width * 0.5) / innerWidth, y: (win.top + win.height * (0.45 + Math.sin(t * 0.3) * 0.05)) / innerHeight, r: Math.max(win.width, win.height) / Math.max(innerWidth, innerHeight) * 0.75, c: colors[1], a: (working ? 0.2 : 0.12) * roomDim });
+        lights.push({ x: (win.left + win.width * (0.25 + Math.sin(t * 0.17) * 0.1)) / innerWidth, y: (win.bottom - win.height * 0.15) / innerHeight, r: 0.28, c: colors[2], a: (working ? 0.14 : 0.08) * roomDim });
+      }
       for (const gl of glows.values()) {
         lights.push({ x: gl.x, y: gl.y, r: Math.min(0.55, gl.r * 1.5 + 0.08), c: gl.c, a: 0.34 * gl.a });
       }
@@ -278,52 +327,112 @@ export default function AuroraBackdrop() {
         g.fillText(d.ch, d.x * W, d.y * H);
       }
 
-      // 4. What it's working on: words assemble from scrambled glyphs beside the conversation,
-      //    linked like a little thought graph, then dissolve.
+      // 4. Its train of thought: each line it's thinking (from its reasoning, its steps, or what it's
+      //    working on) types itself in out of scrambled glyphs beside the chat, linked to the last one,
+      //    then drifts up and dissolves.
       const topic = snapNow.topic;
-      const busy = snapNow.ai !== "idle" && snapNow.ai !== "error";
+      const busy = snapNow.ai !== "idle" && snapNow.ai !== "error" && snapNow.ai !== "listening";
       const topicKey = topic ? topic.kind + topic.words.join(" ") : "";
-      if (topicKey !== lastTopic) { lastTopic = topicKey; wordIdx = 0; nextWord = now; }
-      if (topic && busy && now > nextWord && words.length < 6) {
-        nextWord = now + (topic.kind === "browse" || topic.kind === "search" ? 1100 : 1500);
-        const spot = wordSpot();
-        if (spot) {
-          const w = topic.words[wordIdx++ % topic.words.length];
-          words.push({ text: (KIND_MARK[topic.kind] ?? "") + w, x: spot.x, y: spot.y, born: now, life: 6000, c: topic.kind === "browse" ? 0 : topic.kind === "search" ? 1 : 2 });
+      if (topicKey !== lastTopic) { lastTopic = topicKey; used.clear(); }
+      if (!busy) pending.length = 0;
+      if (busy && now > nextWord && words.length < 5) {
+        let next = pending.shift();
+        // Nothing real to show for a while: a line about what it's chewing on, never the same twice.
+        if (!next && topic && now - lastReal > 2600) next = fallbackThought(topic.kind, topic.words) ?? undefined;
+        if (next) {
+          const spot = wordSpot();
+          if (spot) {
+            const lines = wrap(next.text, spot.chars);
+            words.push({ text: next.text, lines, x: spot.x, y: spot.y, born: now, life: 5200 + next.text.length * 60, c: next.kind === "browse" ? 0 : next.kind === "search" ? 1 : 2 });
+            nextWord = now + 1300 + next.text.length * 25;
+          } else pending.unshift(next);
+        }
+      }
+      // While the user types, the room stirs: a soft ripple under the composer and finished words
+      // float up from it like it's already turning them over.
+      for (let i = ripples.length - 1; i >= 0; i--) if (now - ripples[i].born > 1400) ripples.splice(i, 1);
+      if (ripples.length && perch && perch.width) {
+        g.globalCompositeOperation = "lighter";
+        for (const rp of ripples) {
+          const k = (now - rp.born) / 1400;
+          const px = rp.x * W, py = (perch.top / innerHeight) * H + 2;
+          g.strokeStyle = rgba(colors[rp.c], 0.22 * (1 - k));
+          g.lineWidth = 0.8;
+          g.beginPath(); g.ellipse(px, py, 6 + k * 70, 2 + k * 16, 0, Math.PI, Math.PI * 2); g.stroke();
+        }
+        g.globalCompositeOperation = "source-over";
+      }
+      for (let i = ghosts.length - 1; i >= 0; i--) if (now - ghosts[i].born > 2600) ghosts.splice(i, 1);
+      if (ghosts.length) {
+        g.font = `500 ${cell - 1}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        g.textAlign = "center";
+        for (const gh of ghosts) {
+          const k = (now - gh.born) / 2600;
+          const a = Math.min(1, k * 6) * (1 - k);
+          g.fillStyle = rgba(colors[gh.c], 0.42 * a);
+          g.fillText(gh.text, (gh.x + gh.dir * k * 0.05) * W, (gh.y - k * 0.06 + Math.sin(k * 5 + gh.x * 9) * 0.006) * H);
         }
       }
       if (words.length) {
-        g.font = `600 ${cell}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        const fs = cell - 2.5;
+        g.font = `500 ${fs}px ui-monospace, SFMono-Regular, Menlo, monospace`;
         g.textAlign = "left";
         for (let i = words.length - 1; i >= 0; i--) if (now - words[i].born > words[i].life) words.splice(i, 1);
         const alphaOf = (w: Word) => {
           const age = now - w.born;
-          return Math.min(1, age / 400) * Math.min(1, (w.life - age) / 1200);
+          return Math.min(1, age / 400) * Math.min(1, (w.life - age) / 1400);
         };
-        // Links between consecutive thoughts.
+        // Links between consecutive thoughts, bowed a little so they read as a train of thought.
         g.lineWidth = 0.6;
         for (let i = 1; i < words.length; i++) {
           const a = words[i - 1], b = words[i];
-          g.strokeStyle = rgba(colors[b.c], 0.22 * Math.min(alphaOf(a), alphaOf(b)));
-          g.beginPath(); g.moveTo(a.x * W, a.y * H); g.lineTo(b.x * W, b.y * H); g.stroke();
+          g.strokeStyle = rgba(colors[b.c], 0.2 * Math.min(alphaOf(a), alphaOf(b)));
+          const mx = (a.x + b.x) / 2 * W + Math.sin(t + i) * 8, my = (a.y + b.y) / 2 * H;
+          g.beginPath(); g.moveTo(a.x * W, a.y * H); g.quadraticCurveTo(mx, my, b.x * W, b.y * H); g.stroke();
         }
         for (const w of words) {
           const age = now - w.born;
           const a = alphaOf(w);
-          w.y -= reduce ? 0 : 0.00006;
-          // Each letter scrambles until it "locks in", left to right.
-          let shownText = "";
-          for (let k = 0; k < w.text.length; k++) {
-            const locked = age > 180 + k * 55;
-            shownText += locked || w.text[k] === " " ? w.text[k] : GLYPHS[Math.floor(Math.random() * GLYPHS.length)];
-          }
+          w.y -= reduce ? 0 : 0.00005;
           const x = w.x * W, y = w.y * H;
           g.fillStyle = rgba(colors[w.c], 0.75 * a);
           g.beginPath(); g.arc(x, y, 1.4, 0, Math.PI * 2); g.fill();
-          g.fillStyle = rgba([235, 238, 255], 0.5 * a);
-          g.fillText(shownText, x + 5, y + 3);
+          // Typed in left to right; the letter at the cursor is still scrambling.
+          let k = 0;
+          w.lines.forEach((line, li) => {
+            let out = "";
+            for (const ch of line) {
+              const at = 120 + k * 28;
+              out += age > at || ch === " " ? ch : age > at - 160 ? GLYPHS[Math.floor(Math.random() * GLYPHS.length)] : "";
+              k++;
+            }
+            g.fillStyle = rgba([235, 238, 255], (li === 0 ? 0.55 : 0.45) * a);
+            g.fillText(out, x + 5, y + 3 + li * (fs + 3));
+          });
         }
       }
+    };
+    /** A thought line broken to fit the space beside the chat. */
+    const wrap = (text: string, chars: number) => {
+      const out: string[] = [];
+      let line = "";
+      for (const word of text.split(" ")) {
+        if (line && (line + " " + word).length > chars) { out.push(line); line = word; }
+        else line = line ? line + " " + word : word;
+        if (out.length === 2) break;
+      }
+      if (line && out.length < 3) out.push(line);
+      return out;
+    };
+    const fallbackThought = (kind: string, ws: string[]): Thought | null => {
+      const pool = FALLBACK[kind] ?? FALLBACK.thinking;
+      const a = ws.slice(0, 2).join(" ") || "this", b = ws[2] || ws[1] || ws[0] || "it", host = ws.find((w) => /\./.test(w)) || a;
+      for (let i = 0; i < 6; i++) {
+        const tpl = pool[Math.floor(Math.random() * pool.length)];
+        const text = tpl.replace("{a}", a).replace("{b}", b).replace("{host}", host);
+        if (!used.has(text) && !(a === b && tpl.includes("{a}") && tpl.includes("{b}"))) { used.add(text); return { text, kind: kind as Thought["kind"], at: performance.now() }; }
+      }
+      return null;
     };
     /** A free spot for a word: in the side bands beside the conversation, away from other words. */
     const wordSpot = () => {
@@ -342,7 +451,9 @@ export default function AuroraBackdrop() {
         const x = (a + Math.random() * Math.max(1, b - a)) / innerWidth;
         const y = 0.14 + Math.random() * 0.62;
         // Keep clear of the other words (they're wide, so mostly sideways).
-        if (words.every((w) => Math.abs(w.y - y) > 0.07 || Math.abs(w.x - x) > 0.16)) return { x, y };
+        const room = (b - (x * innerWidth)) + 130;
+        const chars = Math.max(14, Math.min(34, Math.floor(room / 7.6)));
+        if (words.every((w) => Math.abs(w.y - y) > 0.09 || Math.abs(w.x - x) > 0.18)) return { x, y, chars };
       }
       return null;
     };
@@ -351,7 +462,7 @@ export default function AuroraBackdrop() {
     frame = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(frame);
-      unsub();
+      unsub(); offThought(); offKey();
       window.removeEventListener("resize", resize);
       window.removeEventListener("pointermove", onMove);
       document.removeEventListener("scroll", onScroll, { capture: true });
