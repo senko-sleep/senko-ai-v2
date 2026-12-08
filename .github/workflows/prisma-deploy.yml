@@ -32,6 +32,11 @@ jobs:
           NEXT_TELEMETRY_DISABLED: "1"
         with:
           module: module.ts
+          # The default branch deploys to its own "live" environment. The project's original
+          # "production" environment holds a database ("Brilliant Red Alligator") that an older
+          # Composer created without deploy state, so deploys there refuse to run. Other branches
+          # keep their own preview environment (empty = named after the branch).
+          environment: ${{ github.ref_name == github.event.repository.default_branch && 'live' || '' }}
           # Webpack, not Turbopack: Turbopack renames external packages to hashed aliases
           # (pg-587764f78a6c7a9c) that the per-function bundle doesn't ship, so `pg` fails to load.
           build-command: npx next build --webpack
