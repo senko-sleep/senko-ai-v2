@@ -206,4 +206,24 @@ describe("browser session resilience", () => {
       vi.useRealTimers();
     }
   });
+  it("keeps tabs the agent opens to race sites (even several at once) instead of closing them as pop-ups", async () => {
+    const start = fakePage("https://www.bing.com/search?q=cake");
+    const { s, context } = session([start]);
+    const internals = s as unknown as { onNewPage(p: FakePage): Promise<void> };
+    // Like Chromium, the context announces each new tab while newPage() is still pending.
+    context.newPage.mockImplementation(async () => {
+      const p = fakePage("about:blank");
+      await Promise.resolve();
+      void internals.onNewPage(p);
+      await new Promise((r) => setTimeout(r, 5));
+      return p;
+    });
+    const tabs = await Promise.all([s.backgroundTab(), s.backgroundTab(), s.backgroundTab()]);
+    for (const tab of tabs) expect((tab as unknown as FakePage).close).not.toHaveBeenCalled();
+    expect(s.pages).toHaveLength(4);
+    // Racing happens out of sight: the visible tab doesn't change until a winner is chosen.
+    expect(s.active()).toBe(start as never);
+    await s.switchTab(s.pages.indexOf(tabs[1]));
+    expect(s.active()).toBe(tabs[1]);
+  });
 });

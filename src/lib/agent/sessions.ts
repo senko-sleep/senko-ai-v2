@@ -346,7 +346,8 @@ export class BrowserSession {
   private castIdleTimer: ReturnType<typeof setTimeout> | undefined;
   private lastFrame: { data: string; width: number; height: number; epoch?: number } | null = null;
   private lastCursor: Extract<BusEvent, { type: "cursor" }> | null = null;
-  private expectingTab = false;
+  /** Tabs the session itself is opening right now (several can open at once); any other new tab is a pop-up. */
+  private expectingTab = 0;
   private saveTimer: ReturnType<typeof setInterval> | null = null;
   private logs: Extract<BusEvent, { type: "log" }>[] = [];
   private inputTask: Promise<void> = Promise.resolve();
@@ -695,13 +696,33 @@ export class BrowserSession {
   }
 
   private async newTabInternal(): Promise<Page> {
-    this.expectingTab = true;
-    const p = await this.context.newPage();
-    this.expectingTab = false;
+    this.expectingTab++;
+    let p: Page;
+    try {
+      p = await this.context.newPage();
+    } finally {
+      this.expectingTab--;
+    }
     if (!this.pages.includes(p)) this.adopt(p);
     this.activeIndex = this.pages.indexOf(p);
     this.lastFront.set(p, Date.now());
     void this.enforceTabLimit();
+    return p;
+  }
+
+  /**
+   * A tab the agent loads out of sight (racing candidate sites). The pop-up blocker knows it's
+   * ours; it stays in the background until switchTab shows it, and closing it removes it as usual.
+   */
+  async backgroundTab(): Promise<Page> {
+    this.expectingTab++;
+    let p: Page;
+    try {
+      p = await this.context.newPage();
+    } finally {
+      this.expectingTab--;
+    }
+    if (!this.pages.includes(p)) this.adopt(p);
     return p;
   }
 
@@ -758,7 +779,7 @@ export class BrowserSession {
 
   private async onNewPage(p: Page) {
     if (this.pages.includes(p)) return;
-    if (this.expectingTab) {
+    if (this.expectingTab > 0) {
       this.adopt(p);
       return;
     }
