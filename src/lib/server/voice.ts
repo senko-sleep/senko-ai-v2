@@ -273,10 +273,22 @@ export const hybridEngine: VoiceEngine = {
   },
 };
 
+/**
+ * Which engines to try, in order. With nothing configured, every engine this server can actually
+ * run is tried, best first: the neural voice only exists where its model was installed, so a host
+ * without it (a serverless deploy) must not end up with no voice at all. An explicit
+ * SENKO_VOICE_ENGINE is honoured, with SENKO_VOICE_FALLBACK behind it ("none" keeps it strict).
+ */
 export function voiceEngines(all: VoiceEngine[] = [hybridEngine, senkoEngine, customEngine, windowsEngine, elevenLabsEngine]): VoiceEngine[] {
-  const pick = (process.env.SENKO_VOICE_ENGINE || "senko-hybrid").trim().toLowerCase();
-  const fallback = process.env.SENKO_VOICE_FALLBACK || "windows";
-  const ids = pick === "auto" ? ["senko-hybrid", "senko", "custom", fallback, "elevenlabs"] : pick === "custom" ? ["custom", fallback] : [pick];
+  const configured = process.env.SENKO_VOICE_ENGINE?.trim().toLowerCase();
+  const pick = configured || "auto";
+  const fallback = (process.env.SENKO_VOICE_FALLBACK || "").trim().toLowerCase();
+  const auto = ["senko-hybrid", "custom", "elevenlabs", "senko", "windows"];
+  const ids = pick === "auto"
+    ? auto
+    : fallback === "none" ? [pick]
+    : pick === "custom" ? ["custom", fallback || "windows"]
+    : [pick, ...(fallback ? [fallback] : auto)];
   return ids.flatMap(id => all.filter(e => e.id === id && e.available())).filter((e, i, list) => list.indexOf(e) === i);
 }
 

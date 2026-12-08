@@ -181,3 +181,23 @@ describe("image URL quality and adult-query filtering", () => {
     expect(second.map((i) => i.url)).toEqual(["https://s2.pictoa.com/media/galleries/294/def.gif"]);
   });
 });
+
+describe("image relevance evidence", () => {
+  it("demotes images where only the source page mentions the subject", async () => {
+    const { scoreImageRelevance } = await import("@/lib/image-selection");
+    const q = "spy x family";
+    const onTopic = scoreImageRelevance(q, { url: "https://cdn.test/anya-forger-spy-family.jpg", alt: "Anya Forger Spy x Family", source: "https://fan.test/spy-x-family", engine: "bing" });
+    const sourceOnly = scoreImageRelevance(q, { url: "https://cdn.test/uploads/woman-apron-kitchen.jpg", alt: "Woman in apron", source: "https://fan.test/spy-x-family/news", engine: "bing" });
+    const galleryFill = scoreImageRelevance(q, { url: "https://cdn.test/img/12345.jpg", alt: "spy x family", source: "https://fan.test/spy-x-family", engine: "gallery" });
+    expect(onTopic).toBeGreaterThan(0);
+    expect(sourceOnly).toBeLessThan(0);
+    expect(galleryFill).toBeLessThan(0);
+  });
+
+  it("keeps query-filled captions from engines that ranked the result themselves", async () => {
+    const { scoreImageRelevance, isSyntheticAlt } = await import("@/lib/image-selection");
+    expect(isSyntheticAlt("Spy x Family", "spy x family 1920x1080")).toBe(true);
+    expect(isSyntheticAlt("Spy x Family", "Anya from Spy x Family")).toBe(false);
+    expect(scoreImageRelevance("spy x family", { url: "https://w.test/full/abc.jpg", alt: "spy x family 1920x1080", source: "https://wallhaven.cc/w/abc", engine: "wallhaven" })).toBeGreaterThan(0);
+  });
+});

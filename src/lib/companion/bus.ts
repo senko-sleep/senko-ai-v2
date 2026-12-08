@@ -13,6 +13,8 @@ export type AiMode = "chat" | "agent";
 /** What the AI is busy with, so the room can show it: the words it's chewing on and how. */
 export type TopicKind = "thinking" | "search" | "browse" | "image" | "code";
 export interface Topic { words: string[]; kind: TopicKind }
+/** A special look for what it's doing: reading glasses while it looks things up, a nightcap for bedtime stories. */
+export type Activity = "story" | null;
 
 export interface CompanionSnapshot {
   ai: AiState;
@@ -26,6 +28,9 @@ export interface CompanionSnapshot {
   topic: Topic | null;
   /** Something the companion should point at right now. */
   point: { el: Element; say?: string; then?: () => void; at: number } | null;
+  /** The face it just made because of what it said (">///<" blushes), for a moment. */
+  emote: { emotion: Emotion; at: number; ms: number } | null;
+  activity: Activity;
 }
 
 export type PulseKind = "message" | "done" | "error" | "typing" | "navigate" | "click" | "notice" | "images";
@@ -84,7 +89,54 @@ export function moodToEmotion(mood: string | undefined | null): Emotion {
   return "calm";
 }
 
-let snap: CompanionSnapshot = { ai: "idle", mood: "calm", level: 0, pulse: null, mode: "chat", topic: null, point: null };
+/**
+ * The faces people type, in the order they're checked: kaomoji and emoticons first (they're the
+ * clearest), then emoji, then words like "hehe" or "hmph". Each says which face the bubble makes.
+ */
+const EMOTES: [RegExp, Emotion][] = [
+  [/>\s*\/{2,}\s*<|\/\/\/|\(\s*\/\/\/\s*\)|>\s*_\s*<\s*;|\(\s*\*\s*\/\s*\w\s*\\\s*\*\s*\)|\bblush(es|ing|ed)?\b|😳|☺️|🥺|\bembarrass(ed|ing)\b|\bflustered\b|\b(s-so|s-stop|b-baka)\b/i, "blush"],
+  [/<3|♥|❤️?|💕|💖|💗|💘|😍|🥰|😘|\(\s*♡|\blove (you|it|this|that)\b/i, "love"],
+  [/[tT]\s*_\s*[tT]|;\s*_\s*;|;-;|\(\s*;\s*[_ω]\s*;\s*\)|:'\(|😢|😭|🥲|☹️|😞|😔|\b(sniff|sob|so sorry|i'm sorry)\b/i, "sad"],
+  [/>:\(|>\s*:\s*\(|💢|😠|😡|😤|\(\s*`\s*[皿へ]\s*´\s*\)|\b(hmph|grr+|humph|how dare|baka)\b/i, "mad"],
+  [/\bz{3,}\b|💤|😴|\*yawn\*|\byawn(s|ing)?\b|\bsleepy\b|\bgood ?night\b|\bsweet dreams\b/i, "drowsy"],
+  [/;\)|;-\)|;D|😉|\*wink\*/i, "wink"],
+  [/😏|\bheh(eh)?\b(?!e)|\b(smirk|told you so|of course i)\b|¬‿¬|\(\s*￣\s*ー\s*￣\s*\)/i, "smug"],
+  [/@_@|[xX]_[xX]|😵|🌀|\b(dizzy|my head is spinning)\b/i, "dizzy"],
+  [/[oO]_[oO]|0_0|😮|😲|😱|:[oO]\b|\b(whoa|woah|no way|what\?!)\b/i, "surprised"],
+  [/\?\?+|🤔|\b(hmm+|huh|uhh+)\b|\(\s*・・\s*\)\?/i, "confused"],
+  [/\\\(\s*[\^≧]\s*[o▽∇ω]\s*[\^≦]\s*\)\/|[!]{2,}|🎉|✨|🤩|\b(yay+|woo+|yippee|let's go+)\b/i, "excited"],
+  [/♪|♫|🎵|🎶|\b(la la|hum(s|ming)?|~♪)\b/i, "hum"],
+  [/\^\s*[_\-ω▽]?\s*\^|:\)|:-\)|:D|=\)|😊|😄|😁|😆|🙂|\b(hehe+|haha+|teehee|ehehe+|lol)\b|\(\s*\*\s*\^/i, "happy"],
+];
+
+const MILD = new Set<Emotion>(["happy", "confused", "excited", "hum"]);
+
+/** The face that best matches some text it wrote, or null if it doesn't emote. The last emote wins. */
+export function emoteFromText(text: string): Emotion | null {
+  if (!text) return null;
+  // Skip code: an "x_x" in a variable name isn't a feeling.
+  const plain = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`]*`/g, " ").replace(/https?:\/\/\S+/g, " ");
+  // A giggle or a "hmm" next to a ">///<" doesn't outweigh the blush: strong faces win, then the latest.
+  let best: Emotion | null = null;
+  let rank = -1;
+  for (const [re, emotion] of EMOTES) {
+    const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g");
+    let m: RegExpExecArray | null;
+    while ((m = g.exec(plain))) {
+      const r = (MILD.has(emotion) ? 0 : 1e6) + m.index;
+      if (r > rank) { rank = r; best = emotion; }
+      if (!m[0].length) g.lastIndex++;
+    }
+  }
+  return best;
+}
+
+/** Someone asked for a story to fall asleep to. */
+export function isStoryRequest(text: string): boolean {
+  return /\bbed\s*-?\s*time\b|\bstor(y|ies)\b|\bfairy\s*tales?\b|\blullab(y|ies)\b|\bonce upon a time\b|\bread (me|us) (a|something)\b|\bhelp me (fall a)?sleep\b/i.test(text || "");
+}
+
+let snap: CompanionSnapshot = { ai: "idle", mood: "calm", level: 0, pulse: null, mode: "chat", topic: null, point: null, emote: null, activity: null };
 /** The companion is asleep: the room dims with it. */
 let sleeping = false;
 const listeners = new Set<(s: CompanionSnapshot) => void>();
@@ -92,7 +144,8 @@ const listeners = new Set<(s: CompanionSnapshot) => void>();
 function set(patch: Partial<CompanionSnapshot>) {
   const next = { ...snap, ...patch };
   if (next.ai === snap.ai && next.mood === snap.mood && next.level === snap.level && next.pulse === snap.pulse
-    && next.mode === snap.mode && next.topic === snap.topic && next.point === snap.point) return;
+    && next.mode === snap.mode && next.topic === snap.topic && next.point === snap.point
+    && next.emote === snap.emote && next.activity === snap.activity) return;
   snap = next;
   paint();
   for (const fn of listeners) fn(snap);
@@ -146,6 +199,12 @@ export const companion = {
     set({ point: { el, say, then, at: performance.now() } });
   },
   clearPoint() { if (snap.point) set({ point: null }); },
+  /** Make a face for a moment because of something it said. */
+  emote(emotion: Emotion | null, ms = 2600) {
+    if (!emotion) return;
+    set({ emote: { emotion, at: performance.now(), ms } });
+  },
+  setActivity(activity: Activity) { set({ activity }); },
   setLevel(level: number) { set({ level: Math.max(0, Math.min(1, level)) }); },
   pulse(kind: PulseKind, rect?: Rect) { set({ pulse: { kind, at: performance.now(), rect } }); },
   /** The user is typing: listen for a moment, then go back to whatever the AI is doing. */

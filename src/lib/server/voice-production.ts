@@ -177,7 +177,11 @@ export async function runProduction(o: ProductionOptions): Promise<ProductionRes
 
       const failed = p.sections.filter(s => s.status !== "ready" || !s.audioId);
       if (failed.length) {
-        throw new VoiceError(502, "sections_failed", `${failed.length} of ${count} sections couldn't be recorded (section ${failed.map(s => s.index + 1).join(", ")}). The others are saved, so you can retry just those.`);
+        // Say why, not just how many: the first section's own error is usually the cause of them all.
+        const reason = failed.find(s => s.error)?.error;
+        const why = reason ? ` ${reason.replace(/\.?$/, ".")}` : "";
+        const rest = failed.length < count ? " The others are saved, so you can retry just those." : "";
+        throw new VoiceError(502, "sections_failed", `${failed.length} of ${count} sections couldn't be recorded (section ${failed.map(s => s.index + 1).join(", ")}).${why}${rest}`);
       }
       p.stage = "assembling";
       report("assembling");

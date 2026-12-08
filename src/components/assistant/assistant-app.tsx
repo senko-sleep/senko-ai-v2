@@ -28,7 +28,7 @@ import { createLiveBus } from "./live-view";
 import { createInputChannel, deliverInputBatch, InputTransportError, INPUT_PROTOCOL_VERSION, type BrowserInput } from "@/lib/live-input";
 import { connectLiveStream } from "@/lib/live-wire";
 import * as API from "./api";
-import { companion } from "@/lib/companion/bus";
+import { companion, emoteFromText, isStoryRequest } from "@/lib/companion/bus";
 import {
   errorFromResponse,
   fromStored,
@@ -1740,6 +1740,30 @@ export default function AssistantApp() {
   const topicText = busy ? [streamingMsg?.search?.query, browser.running ? browser.url : "", trailTail, lastUserText].filter(Boolean).join(" ") : "";
   const topicKind = browser.running || streamingMsg?.agent ? "browse" : streamingMsg?.search ? "search" : streamingMsg?.codeTask ? "code" : "thinking";
   useEffect(() => { companion.setTopic(topicText, topicKind); }, [topicText, topicKind]);
+  // It makes the faces it types: scan each new stretch of the reply (cut at a space, so a ">///<"
+  // is never split) and show the strongest emote in it for a moment.
+  const emoteScan = useRef<{ id: string | null; at: number }>({ id: null, at: 0 });
+  const streamingText = streamingMsg?.content || "";
+  useEffect(() => {
+    const scan = emoteScan.current;
+    if (!streamingId) return;
+    if (scan.id !== streamingId) { scan.id = streamingId; scan.at = 0; }
+    const cut = streamingText.lastIndexOf(" ");
+    if (cut <= scan.at || cut - scan.at < 12) return;
+    companion.emote(emoteFromText(streamingText.slice(scan.at, cut)));
+    scan.at = cut;
+  }, [streamingId, streamingText]);
+  useEffect(() => {
+    // The reply finished: whatever it said last (not yet scanned) still gets its face.
+    if (busy) return;
+    const scan = emoteScan.current;
+    const last = [...messages].reverse().find((m) => m.role === "assistant" && m.id === scan.id);
+    if (last?.content && scan.at < last.content.length) companion.emote(emoteFromText(last.content.slice(scan.at)), 3200);
+    if (last) scan.at = last.content?.length || 0;
+  }, [busy]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Bedtime stories get their own look (a nightcap) while it tells them.
+  const lastUserRequest = useMemo(() => [...messages].reverse().find((m) => m.role === "user")?.content || "", [messages]);
+  useEffect(() => { companion.setActivity(isStoryRequest(lastUserRequest) ? "story" : null); }, [lastUserRequest]);
   // New pictures in a reply: the companion notices them.
   const lastImageCount = useMemo(() => {
     const m = [...messages].reverse().find((x) => x.role === "assistant");

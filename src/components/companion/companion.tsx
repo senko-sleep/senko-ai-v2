@@ -30,7 +30,7 @@ interface Face {
   /** Resting mouth curve (-1 frown .. 1 smile) and how visible it is. */
   curve: number; show: number;
   blush?: number; anger?: number; sad?: number; love?: number;
-  lid?: number; smirk?: number; dizzy?: number; wink?: number;
+  lid?: number; smirk?: number; dizzy?: number; wink?: number; squeeze?: number;
   /** Mouth held open (yawns, gasps) when it isn't talking. */
   gape?: number;
 }
@@ -44,7 +44,7 @@ const FACES: Record<Emotion, Face> = {
   speaking: { open: 0.95, smile: 0.35, eye: 1, skew: 0, energy: 0.85, wobble: 0.12, bright: 1.12, curve: 0.5, show: 0.6 },
   surprised: { open: 1, smile: 0, eye: 1.35, skew: 0, energy: 0.9, wobble: 0.6, bright: 1.2, curve: 0, show: 0 },
   sleepy: { open: 0, smile: 0, eye: 1, skew: 0, energy: 0.12, wobble: 0, bright: 0.62, curve: 0, show: 0.4 },
-  blush: { open: 1, smile: 1, eye: 1, skew: 0, energy: 0.6, wobble: 0.2, bright: 1.08, curve: 0.8, show: 1, blush: 1 },
+  blush: { open: 1, smile: 0, eye: 1, skew: 0, energy: 0.7, wobble: 0.3, bright: 1.08, curve: 0.55, show: 1, blush: 1, squeeze: 1 },
   mad: { open: 1, smile: 0, eye: 1.02, skew: 0, energy: 1, wobble: 0.3, bright: 1.1, curve: -0.9, show: 1, anger: 1 },
   sad: { open: 0.85, smile: 0, eye: 1.05, skew: 0, energy: 0.2, wobble: 0, bright: 0.85, curve: -1, show: 1, sad: 1 },
   love: { open: 1, smile: 0, eye: 1.1, skew: 0, energy: 0.8, wobble: 0.2, bright: 1.15, curve: 1, show: 1, love: 1, blush: 0.55 },
@@ -144,7 +144,7 @@ export default function Companion() {
     const face = {
       open: 1, smile: 0, eye: 1, skew: 0, energy: 0.4, wobble: 0, bright: 1, mouth: 0, tilt: 0, sx: 1, sy: 1,
       blush: 0, anger: 0, sad: 0, love: 0, curve: 0.4, show: 0.6, tear: -1, pointDir: 0, pointAmt: 0,
-      lid: 0, smirk: 0, dizzy: 0, wink: 0, agent: 0,
+      lid: 0, smirk: 0, dizzy: 0, wink: 0, agent: 0, glasses: 0, cap: 0, squeeze: 0,
     };
     let nextMicro = performance.now() + rand(6000, 11000);
     let lastMicro: Emotion | null = null;
@@ -176,6 +176,7 @@ export default function Companion() {
     };
     let nextTear = 0;
     let nextHop = 0;
+    let storyUntil = 0;
     // Pointing at something: where, until when, and what to do once it's there.
     let pointing: { el: Element; until: number; arrived: number; then?: () => void } | null = null;
     const pointedAt = new WeakSet<Element>();
@@ -338,6 +339,8 @@ export default function Companion() {
       snap = s;
       const now = performance.now();
       if (s.mood !== prev.mood) m.moodAt = now;
+      // It makes the face it just typed: ">///<" blushes, "T_T" tears up.
+      if (s.emote && s.emote !== prev.emote) { m.reaction = { emotion: s.emote.emotion, until: now + s.emote.ms }; if (s.emote.emotion === "excited") m.hop = 1; wake(now); }
       if (s.point && s.point !== prev.point) {
         pointing?.el.classList.remove("sk-companion-pointed");
         pointing = { el: s.point.el, until: now + 3600, arrived: 0, then: s.point.then };
@@ -561,7 +564,16 @@ export default function Companion() {
       face.smirk = approach(face.smirk, f.smirk ?? 0, 6, dt);
       face.dizzy = approach(face.dizzy, f.dizzy ?? 0, 8, dt);
       face.wink = approach(face.wink, f.wink ?? 0, 16, dt);
+      face.squeeze = approach(face.squeeze, f.squeeze ?? 0, 14, dt);
       face.agent = approach(face.agent, snap.mode === "agent" ? 1 : 0, 3, dt);
+      // Reading glasses while it looks things up; a nightcap while it tells a bedtime story.
+      const lookingUp = snap.ai !== "idle" && snap.ai !== "listening" && (snap.topic?.kind === "search" || snap.topic?.kind === "browse");
+      if (snap.activity === "story" && snap.ai !== "idle" && snap.ai !== "listening") storyUntil = now + 14_000;
+      const story = snap.activity === "story" && now < storyUntil && m.behaviour !== "sleep";
+      face.glasses = approach(face.glasses, lookingUp && !story ? 1 : 0, 4, dt);
+      face.cap = approach(face.cap, story ? 1 : 0, 3, dt);
+      const reacting = !!m.reaction && now < m.reaction.until;
+      if (story && !reacting) { face.lid = approach(face.lid, 0.5, 3, dt); face.curve = approach(face.curve, 0.7, 3, dt); face.show = approach(face.show, 0.9, 3, dt); }
       // Yawns and hums hold the mouth open (slowly, like a real yawn).
       if (f.gape && !m.talking) face.mouth = approach(face.mouth, f.gape, emotion === "yawn" ? 3 : 8, dt);
       // Surprise opens a little "o"; it has to come from somewhere when it isn't talking.
@@ -607,7 +619,11 @@ export default function Companion() {
       face.open = blink.phase >= 0 ? openTarget : approach(face.open, openTarget, 10, dt);
 
       // Where it looks: the cursor, what it's inspecting, or little saccades of its own.
-      if (now > look.nextSaccade) {
+      if (face.glasses > 0.5 && !(m.reaction && now < m.reaction.until)) {
+        // Reading: the eyes run along a line, hop back, drop to the next one.
+        const line = (t * 0.55) % 1;
+        look.tx = -0.75 + line * 1.5; look.ty = 0.15 - (Math.floor(t * 0.55) % 3) * 0.18; look.nextSaccade = now + 80;
+      } else if (now > look.nextSaccade) {
         if (emotion === "thinking") { look.tx = rand(-0.9, -0.3); look.ty = rand(0.4, 0.9); }
         else if (emotion === "focused") { look.tx = Math.sin(t * 1.9) * 0.8; look.ty = rand(-0.1, 0.2); look.nextSaccade = now + 120; }
         else if (emotion === "dizzy") { look.tx = Math.sin(t * 5) * 0.4; look.ty = Math.cos(t * 5) * 0.3; look.nextSaccade = now + 60; }
@@ -637,7 +653,7 @@ export default function Companion() {
       face.sx = approach(face.sx, 1 + stretch * (horiz - 0.5) * 2 - breathe * 0.6 - impact * 0.08 + hop * 0.4 + puff + droop * 0.5, 12, dt);
       face.sy = approach(face.sy, 1 + stretch * (0.5 - horiz) * 2 + breathe + impact * 0.06 - hop * 0.3 + puff - droop, 12, dt);
       face.tilt = approach(face.tilt, clamp(-v.x / 2600, -0.32, 0.32) + (emotion === "confused" ? 0.18 : 0) + (emotion === "curious" ? Math.sin(t * 0.9) * 0.08 : 0)
-        + (emotion === "hum" ? Math.sin(t * 3.2) * 0.14 : 0) + (emotion === "dizzy" ? Math.sin(t * 6) * 0.2 : 0) + (emotion === "drowsy" ? Math.sin(t * 0.5) * 0.1 : 0), 6, dt);
+        + (emotion === "hum" ? Math.sin(t * 3.2) * 0.14 : 0) + face.cap * Math.sin(t * 0.8) * 0.07 + (emotion === "dizzy" ? Math.sin(t * 6) * 0.2 : 0) + (emotion === "drowsy" ? Math.sin(t * 0.5) * 0.1 : 0), 6, dt);
 
       // Organic drift on top of the physics so it never sits perfectly still.
       const driftAmp = m.behaviour === "sleep" ? 3 : reduce ? 2 : 6;
@@ -723,7 +739,7 @@ export default function Companion() {
         energy: face.energy, bright: face.bright, colors,
         blush: face.blush, anger: face.anger, sad: face.sad, love: face.love, curve: face.curve, mouthShow: face.show,
         tear: face.tear, pointDir: face.pointDir, pointAmt: face.pointAmt,
-        lid: face.lid, smirk: face.smirk, dizzy: face.dizzy, agent: face.agent, wink: face.wink,
+        lid: face.lid, smirk: face.smirk, dizzy: face.dizzy, agent: face.agent, wink: face.wink, glasses: face.glasses, cap: face.cap, squeeze: face.squeeze,
         bodyS, popRing, view, drops: dropBuf,
       };
       if (renderer?.ok) { renderer.resize(box, ratio); renderer.draw(lookOut); }

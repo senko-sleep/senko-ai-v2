@@ -25,6 +25,21 @@ describe("original voice identity", () => {
     vi.stubEnv("SENKO_VOICE_ENGINE", "custom");
     expect(voiceEngines([preset])).toEqual([]);
   });
+  it("falls back to every engine the server can run when nothing is configured (no neural model installed)", () => {
+    vi.stubEnv("SENKO_VOICE_ENGINE", "");
+    const hybrid: VoiceEngine = { id: "senko-hybrid", available: () => false, synthesize: vi.fn() };
+    const bank: VoiceEngine = { id: "senko", available: () => true, synthesize: vi.fn() };
+    expect(voiceEngines([hybrid, bank, preset]).map(e => e.id)).toEqual(["elevenlabs", "senko"]);
+    expect(voiceEngines([hybrid, bank]).map(e => e.id)).toEqual(["senko"]);
+  });
+  it("puts an explicitly chosen engine first and keeps the others behind it unless fallback is none", () => {
+    const hybrid: VoiceEngine = { id: "senko-hybrid", available: () => false, synthesize: vi.fn() };
+    const bank: VoiceEngine = { id: "senko", available: () => true, synthesize: vi.fn() };
+    vi.stubEnv("SENKO_VOICE_ENGINE", "senko-hybrid");
+    expect(voiceEngines([hybrid, bank]).map(e => e.id)).toEqual(["senko"]);
+    vi.stubEnv("SENKO_VOICE_FALLBACK", "none");
+    expect(voiceEngines([hybrid, bank])).toEqual([]);
+  });
   it("recognizes new replies and repeats, and respects refusal", () => {
     expect(detectVoiceRequest("send me a audio message talking to me about a bed time story about a girl finding out about her sexuality make it fun and in japan should be a anime")).toEqual({ mode: "reply" });
     expect(detectVoiceRequest("send me an audio response")).toEqual({ mode: "reply" });
