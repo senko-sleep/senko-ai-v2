@@ -118,7 +118,7 @@
 .sk-companion .sk-companion-body { pointer-events: none; }
 .sk-companion-hit {
   position: absolute;
-  inset: 16%;
+  inset: 22%;
   border-radius: 50%;
   pointer-events: auto;
   cursor: grab;

@@ -57,6 +57,14 @@ export interface OrbLook {
   agent: number;
   /** 0..1 the right eye closes in a happy arc. */
   wink: number;
+  /** Body size (0 while popped, 1 normally). */
+  bodyS: number;
+  /** Burst ring progress 0..1, or below 0 for none. */
+  popRing: number;
+  /** Canvas half-size measured in body radii. */
+  view: number;
+  /** Up to 8 droplets [x, y, radius] in body radii from the center (y up). Radius 0 = unused. */
+  drops: Float32Array;
   colors: [number, number, number][];
 }
 
@@ -67,7 +75,8 @@ precision highp float;
 varying vec2 uv;
 uniform float t, wob, tilt, openL, openR, smile, eyeS, skew, mouth, energy, bright, aspect;
 uniform float blush, anger, sadness, love, curve, mouthShow, tear, pointDir, pointAmt;
-uniform float lid, smirk, dizzy, agent, wink;
+uniform float lid, smirk, dizzy, agent, wink, bodyS, popRing, view;
+uniform vec3 drops[8];
 uniform vec2 scale, look;
 uniform vec3 cA, cB, cC;
 
@@ -103,12 +112,15 @@ float spiral(vec2 p, float t){
 
 vec3 thinFilm(float x){ return 0.5 + 0.5 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + x)); }
 
-void main(){
-  vec2 q = uv * vec2(aspect, 1.0) * 1.45;
-  // Lean into motion, then squash/stretch.
+float smin(float a, float b, float k){ float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0); return mix(b, a, h) - k * h * (1.0 - h); }
+
+// The whole liquid: the body (with its breathing, wobbly edge) melted together with any droplets.
+// Distances are in body radii. Also hands back the body's own frame for the face and interior.
+float field(vec2 wp, out vec2 qo, out float ro, out float ao){
   float c = cos(tilt), s = sin(tilt);
-  q = mat2(c, -s, s, c) * q;
+  vec2 q = mat2(c, -s, s, c) * wp;
   q /= scale;
+  q /= max(bodyS, 0.001);
   float ang = atan(q.y, q.x);
   // A soft, living edge: slow breathing ripples plus impact wobble.
   float edge = 1.0 + 0.011 * sin(ang * 3.0 + t * 1.3) + 0.007 * sin(ang * 5.0 - t * 1.7)
@@ -116,30 +128,56 @@ void main(){
              // A little nub that reaches toward whatever it's pointing at.
              + pointAmt * 0.26 * pow(max(cos(ang - pointDir), 0.0), 16.0) * (1.0 + 0.08 * sin(t * 7.0));
   float r = length(q) / edge;
+  qo = q; ro = r; ao = ang;
+  float d = bodyS > 0.004 ? (r - 1.0) * bodyS * min(scale.x, scale.y) : 10.0;
+  for (int i = 0; i < 8; i++) {
+    if (drops[i].z > 0.002) d = smin(d, length(wp - drops[i].xy) - drops[i].z, mix(0.48, 0.3, step(bodyS, 0.99)));
+  }
+  return d;
+}
+
+void main(){
+  vec2 wp = uv * vec2(aspect, 1.0) * view;
+  vec2 q; float r, ang;
+  float dd = field(wp, q, r, ang);
+  // Surface slope (for lighting the merged liquid shape).
+  vec2 q2; float r2, a2;
+  float ge = 0.012;
+  vec2 grad = vec2(field(wp + vec2(ge, 0.0), q2, r2, a2) - dd, field(wp + vec2(0.0, ge), q2, r2, a2) - dd) / ge;
+  float rE = 1.0 + dd;
 
   // Bloom outside the body, colored by the rim lights.
   vec3 rimCol = mix(cA, cB, 0.5 + 0.5 * sin(ang + t * 0.6));
   rimCol = mix(rimCol, cC, 0.5 + 0.5 * sin(ang * 2.0 - t * 0.9));
   // A soft halo: it starts below the rim and falls off gently, so the edge never reads as a neon line.
-  float glow = exp(-max(r - 1.0, 0.0) * 7.0) * (0.22 + 0.28 * energy) * smoothstep(0.97, 1.0, r);
+  float glow = exp(-max(rE - 1.0, 0.0) * 7.0) * (0.22 + 0.28 * energy) * smoothstep(0.97, 1.0, rE);
   vec3 col = rimCol * glow;
   float alpha = glow * 0.55;
 
+  // Popping: a bright ring races outward and fades.
+  if (popRing >= 0.0 && popRing < 1.0) {
+    float rd = abs(length(wp) - (0.55 + popRing * 1.35)) - 0.035 * (1.0 - popRing);
+    float pring = smoothstep(0.014, -0.004, rd) * (1.0 - popRing);
+    col += (vec3(0.9) + rimCol) * pring * 0.7;
+    alpha = max(alpha, pring * 0.85);
+  }
+
   // Agent gear: a dashed HUD ring orbiting just outside the body.
-  if (agent > 0.01 && r >= 1.0) {
+  float gear = agent * smoothstep(0.6, 0.95, bodyS);
+  if (gear > 0.01 && r >= 1.0) {
     float d1 = abs(r - 1.13) - 0.014;
     float dash1 = step(0.42, fract(ang * 0.95493 + t * 0.18));
     float d2 = abs(r - 1.23) - 0.009;
     float dash2 = step(0.7, fract(ang * 1.4324 - t * 0.27));
     float ring = smoothstep(0.01, -0.004, d1) * dash1 + smoothstep(0.01, -0.004, d2) * dash2 * 0.7;
     vec3 hud = vec3(0.45, 0.9, 1.0);
-    col += hud * ring * agent;
-    alpha = max(alpha, ring * agent * 0.9);
+    col += hud * ring * gear;
+    alpha = max(alpha, ring * gear * 0.9);
   }
 
-  if (r < 1.0) {
-    float z = sqrt(max(1.0 - r * r, 0.0));
-    vec3 n = normalize(vec3(q / edge, z));
+  if (rE < 1.0) {
+    float z = sqrt(max(1.0 - rE * rE, 0.0));
+    vec3 n = normalize(vec3(normalize(grad + 1e-5) * rE, z));
     float edgeF = 1.0 - n.z;
     float fres = pow(edgeF, 2.2);
     // Interior: a dark glass core with a slow nebula that swirls faster when it thinks.
@@ -263,7 +301,7 @@ void main(){
     feat = max(feat, ml * 0.9);
 
     // Like a bubble, the middle is the clearest part; the face stays solid.
-    float a = smoothstep(1.0, 0.965, r);
+    float a = smoothstep(1.0, 0.965, rE);
     alpha = max(alpha, max(a * (0.66 + fres * 0.34), feat * a));
   }
   col *= bright;
@@ -301,7 +339,7 @@ export class OrbRenderer {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     for (const name of ["t", "wob", "tilt", "openL", "openR", "smile", "eyeS", "skew", "mouth", "energy", "bright", "aspect", "scale", "look", "cA", "cB", "cC",
-      "blush", "anger", "sadness", "love", "curve", "mouthShow", "tear", "pointDir", "pointAmt", "lid", "smirk", "dizzy", "agent", "wink"]) {
+      "blush", "anger", "sadness", "love", "curve", "mouthShow", "tear", "pointDir", "pointAmt", "lid", "smirk", "dizzy", "agent", "wink", "bodyS", "popRing", "view", "drops"]) {
       this.u[name] = gl.getUniformLocation(prog, name);
     }
     gl.enable(gl.BLEND);
@@ -328,6 +366,8 @@ export class OrbRenderer {
     f("blush", o.blush); f("anger", o.anger); f("sadness", o.sad); f("love", o.love);
     f("curve", o.curve); f("mouthShow", o.mouthShow); f("tear", o.tear); f("pointDir", o.pointDir); f("pointAmt", o.pointAmt);
     f("lid", o.lid); f("smirk", o.smirk); f("dizzy", o.dizzy); f("agent", o.agent); f("wink", o.wink);
+    f("bodyS", o.bodyS); f("popRing", o.popRing); f("view", o.view);
+    gl.uniform3fv(this.u.drops, o.drops);
     gl.uniform2f(this.u.scale, o.sx, o.sy);
     gl.uniform2f(this.u.look, o.lookX, o.lookY);
     gl.uniform3fv(this.u.cA, o.colors[0]); gl.uniform3fv(this.u.cB, o.colors[1]); gl.uniform3fv(this.u.cC, o.colors[2]);

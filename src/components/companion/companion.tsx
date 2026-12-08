@@ -149,6 +149,31 @@ export default function Companion() {
     let nextMicro = performance.now() + rand(6000, 11000);
     let lastMicro: Emotion | null = null;
     let dizzyOnLanding = false;
+    // Liquid: droplets (screen px, velocity px/s, radius in body radii) that trail behind when it
+    // moves fast and fly apart when it pops. Real springs, gravity and drag.
+    const drops = Array.from({ length: 8 }, () => ({ x: 0, y: 0, vx: 0, vy: 0, r: 0, r0: 0 }));
+    const dropBuf = new Float32Array(24);
+    let liquid = 0;
+    let popAt = 0; // 0 = not popped
+    let bodyS = 1;
+    const prevP = { x: 0, y: 0 };
+    const mv = { x: 0, y: 0 };
+    const popNow = (now: number) => {
+      if (popAt) return;
+      popAt = now;
+      const R = size() * 0.586; // body radius in px
+      drops.forEach((d, i) => {
+        const a = (i / drops.length) * Math.PI * 2 + rand(-0.3, 0.3);
+        const sp = rand(3.2, 6.5) * R;
+        d.x = p.x + Math.cos(a) * R * 0.5; d.y = p.y + Math.sin(a) * R * 0.5;
+        d.vx = Math.cos(a) * sp + v.x * 0.3; d.vy = Math.sin(a) * sp + v.y * 0.3 - R * 1.5;
+        d.r = d.r0 = rand(0.16, 0.3);
+      });
+      m.reaction = { emotion: "surprised", until: now + 2400 };
+      m.pokes = [];
+      setMenu(false);
+      chirp(savedRef.current!, 1400, 260);
+    };
     let nextTear = 0;
     let nextHop = 0;
     // Pointing at something: where, until when, and what to do once it's there.
@@ -432,6 +457,8 @@ export default function Companion() {
     };
     let flung = false;
     const hitEl: HTMLElement = hit.current ?? cv;
+    const onPop = () => popNow(performance.now());
+    hitEl.addEventListener("dblclick", onPop);
     hitEl.addEventListener("pointerdown", onGrab);
     hitEl.addEventListener("pointerup", onRelease);
     hitEl.addEventListener("pointercancel", onRelease);
@@ -478,6 +505,9 @@ export default function Companion() {
         p.x += v.x * dt; p.y += v.y * dt;
         // Bounce off the screen edges with a squish.
         const r = s * 0.5;
+        // Hit a wall hard enough and it bursts.
+        if ((p.x < r || p.x > W() - r) && Math.abs(v.x) > 1900) popNow(now);
+        if ((p.y < r || p.y > H() - r) && Math.abs(v.y) > 1900) popNow(now);
         if (p.x < r || p.x > W() - r) { p.x = clamp(p.x, r, W() - r); v.x *= -0.45; impact = Math.max(impact, Math.min(1, Math.abs(v.x) / 900)); }
         if (p.y < r || p.y > H() - r) { p.y = clamp(p.y, r, H() - r); v.y *= -0.45; impact = Math.max(impact, Math.min(1, Math.abs(v.y) / 900)); }
         const after = Math.hypot(v.x, v.y);
@@ -598,7 +628,7 @@ export default function Companion() {
 
       // Squash and stretch from motion; breathing; a happy hop.
       const speed = Math.hypot(v.x, v.y);
-      const stretch = Math.min(0.16, speed / 4200);
+      const stretch = Math.min(0.16 + liquid * 0.12, (speed / 4200) * (1 + liquid * 0.8));
       const horiz = speed > 1 ? Math.abs(v.x) / speed : 0.5;
       const breathe = (emotion === "sleepy" ? 0.035 : 0.014) * Math.sin(t * (emotion === "sleepy" ? 1.1 : 2.1));
       const hop = Math.sin(m.hop * Math.PI) * 0.12;
@@ -614,7 +644,72 @@ export default function Companion() {
       const dx = Math.sin(t * 0.73) * driftAmp + Math.sin(t * 1.91 + 1.3) * driftAmp * 0.4;
       const shake = face.anger > 0.3 && !reduce ? Math.sin(t * 61) * 2.2 * face.anger : 0;
       const dy = Math.cos(t * 0.61) * driftAmp + Math.sin(t * 1.37 + 0.4) * driftAmp * 0.5 - Math.sin(m.hop * Math.PI) * 22 + face.sad * 6;
-      const box = s * 1.7;
+      // ── Liquid and popping ──
+      const R = s * 0.586; // body radius in px
+      if (prevP.x || prevP.y) {
+        mv.x = approach(mv.x, (p.x - prevP.x) / Math.max(dt, 0.001), 14, dt);
+        mv.y = approach(mv.y, (p.y - prevP.y) / Math.max(dt, 0.001), 14, dt);
+      }
+      prevP.x = p.x; prevP.y = p.y;
+      const mspeed = Math.hypot(mv.x, mv.y);
+      liquid = approach(liquid, popAt || reduce ? 0 : clamp((mspeed - 380) / 900, 0, 1), mspeed > 380 ? 7 : 2.2, dt);
+      let popRing = -1;
+      if (popAt) {
+        const age = (now - popAt) / 1000;
+        // Burst (body vanishes), scatter under gravity, then the drops are pulled home and it reforms.
+        bodyS = age < 0.1 ? 1 - age / 0.1 : age < 0.8 ? 0 : clamp((age - 0.8) / 0.75, 0, 1) ** 2 * (3 - 2 * clamp((age - 0.8) / 0.75, 0, 1));
+        popRing = age < 0.55 ? age / 0.55 : -1;
+        for (const d of drops) {
+          if (age < 0.8) {
+            d.vy += 9 * R * dt; // gravity
+            const drag = Math.exp(-1.6 * dt);
+            d.vx *= drag; d.vy *= drag;
+          } else {
+            const k = 34, c = 7.5;
+            d.vx += ((p.x - d.x) * k - d.vx * c) * dt;
+            d.vy += ((p.y - d.y) * k - d.vy * c) * dt;
+            d.r = d.r0 * (1 - bodyS);
+          }
+          d.x += d.vx * dt; d.y += d.vy * dt;
+        }
+        if (age > 1.7) {
+          popAt = 0; bodyS = 1;
+          for (const d of drops) { d.r = 0; d.x = p.x; d.y = p.y; d.vx = d.vy = 0; }
+          m.reaction = { emotion: Math.random() < 0.5 ? "dizzy" : "happy", until: now + 1800 };
+          impact = 1;
+        }
+      } else {
+        // A chain of droplets on springs: each chases the one ahead, so fast motion leaves a liquid tail.
+        const sizes = [0.56, 0.46, 0.37, 0.28];
+        for (let i = 0; i < drops.length; i++) {
+          const d = drops[i];
+          if (i >= sizes.length || liquid < 0.02) { d.x = p.x; d.y = p.y; d.vx = mv.x; d.vy = mv.y; d.r = 0; continue; }
+          const lead = i === 0 ? p : drops[i - 1];
+          // Spring to the drop ahead, internal damping, and drag through the air: the drag is what
+          // makes each drop lag behind at speed (lag ≈ drag × speed / k), and it jiggles when you stop.
+          const k = 420 - i * 60, cRel = 7, drag = 11;
+          const lvx = i === 0 ? mv.x : drops[i - 1].vx, lvy = i === 0 ? mv.y : drops[i - 1].vy;
+          d.vx += ((lead.x - d.x) * k - (d.vx - lvx) * cRel - d.vx * drag) * dt;
+          d.vy += ((lead.y - d.y) * k - (d.vy - lvy) * cRel - d.vy * drag) * dt;
+          d.x += d.vx * dt; d.y += d.vy * dt;
+          d.r = sizes[i] * liquid;
+        }
+      }
+      const box = s * (popAt ? 3.6 : 2.2);
+      const view = box / 2 / R;
+      for (let i = 0; i < drops.length; i++) {
+        const d = drops[i];
+        let dx = (d.x - p.x) / R, dy = -(d.y - p.y) / R;
+        // Droplets can't leave the drawing area: they bounce off its rim.
+        const lim = view - d.r - 0.05;
+        const len = Math.hypot(dx, dy);
+        if (len > lim && len > 0) {
+          dx *= lim / len; dy *= lim / len;
+          d.x = p.x + dx * R; d.y = p.y - dy * R;
+          d.vx *= -0.3; d.vy *= -0.3;
+        }
+        dropBuf[i * 3] = dx; dropBuf[i * 3 + 1] = dy; dropBuf[i * 3 + 2] = d.r;
+      }
       el.style.transform = `translate3d(${(p.x + dx + shake - box / 2).toFixed(1)}px, ${(p.y + dy - box / 2).toFixed(1)}px, 0)`;
       el.style.width = el.style.height = `${box}px`;
       if ((m.behaviour === "sleep") !== wasAsleep) { wasAsleep = m.behaviour === "sleep"; companion.setSleeping(wasAsleep); }
@@ -629,6 +724,7 @@ export default function Companion() {
         blush: face.blush, anger: face.anger, sad: face.sad, love: face.love, curve: face.curve, mouthShow: face.show,
         tear: face.tear, pointDir: face.pointDir, pointAmt: face.pointAmt,
         lid: face.lid, smirk: face.smirk, dizzy: face.dizzy, agent: face.agent, wink: face.wink,
+        bodyS, popRing, view, drops: dropBuf,
       };
       if (renderer?.ok) { renderer.resize(box, ratio); renderer.draw(lookOut); }
       else {
@@ -663,6 +759,7 @@ export default function Companion() {
       window.removeEventListener("scroll", onScroll, { capture: true });
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onVisible);
+      hitEl.removeEventListener("dblclick", onPop);
       hitEl.removeEventListener("pointerdown", onGrab);
       hitEl.removeEventListener("pointerup", onRelease);
       hitEl.removeEventListener("pointercancel", onRelease);
@@ -737,7 +834,7 @@ export default function Companion() {
   return (
     <div ref={host} className="sk-companion" data-side={side} role="region" aria-label={`Senko companion, ${label}`}>
       <canvas ref={canvas} className="sk-companion-body" aria-hidden="true" />
-      <div ref={hit} className="sk-companion-hit" title="Drag me, pet me, or click for options" aria-hidden="true" />
+      <div ref={hit} className="sk-companion-hit" title="Drag me, pet me, double-click to pop me, or click for options" aria-hidden="true" />
       <div className="sk-companion-css" aria-hidden="true"><i /><i /></div>
       {bubble && (
         <div className="sk-companion-bubble" role="status" aria-live="polite">
