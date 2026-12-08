@@ -35,7 +35,7 @@ import { prepareSpokenReply } from "@/lib/voice/reply";
 import { speechText, type VoiceMeta } from "./voice";
 import { runProduction } from "./voice-production";
 import { createProduction, type VoiceProduction } from "@/lib/voice/production";
-import { validateVoiceInput, voiceLimits, VoiceError } from "./voice-policy";
+import { fittedVoiceSeconds, validateVoiceInput, voiceLimits, VoiceError } from "./voice-policy";
 import { extractCodeArtifacts } from "@/components/assistant/workspace-artifacts";
 import { stripCodeBlocks, wantsCodeJob } from "@/lib/code-intent";
 import { CodingWorkspaceRuntime, verifyAndSanitizeCodingClaims } from "@/lib/agent/coding-runtime";
@@ -59,6 +59,8 @@ export interface ReplyOptions {
   agentAction?: AgentAction;
   discoveryAction?: DiscoveryAction;
   voiceDurationSeconds?: number;
+  /** The user chose voiceDurationSeconds ("30 second voice note", a picker). Otherwise it's only a target and grows to fit. */
+  voiceDurationExplicit?: boolean;
   imageIds?: string[];
   provider?: string;
   /** The user's IANA time zone (e.g. "America/New_York"), so "what time is it" is right. */
@@ -847,7 +849,9 @@ async function recordVoice(o: ReplyOptions, text: string, mood?: string, writer?
   try {
     if (!text.trim()) throw new Error("the reply has nothing that can be spoken");
     const personality = await personalityFor(o.ownerId).catch(() => undefined);
-    validateVoiceInput(text, o.voiceDurationSeconds);
+    // A reading, a repeat or a [[voice]] reply can outrun the default target: only a duration the
+    // user explicitly chose may reject it; otherwise the recording simply runs longer.
+    validateVoiceInput(text, o.voiceDurationExplicit ? o.voiceDurationSeconds : fittedVoiceSeconds(text, o.voiceDurationSeconds));
     const production = createProduction(text, writer);
     const result = await runProduction({
       ownerId: o.ownerId, production, request: o.content, mood, personality, provider: o.provider, signal: o.signal,

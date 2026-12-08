@@ -18,13 +18,24 @@ export function voiceLimits() {
 export class VoiceError extends HttpError {
   constructor(status: number, public code: string, message: string, public retryAfter?: number) { super(status, message); }
 }
+/** Rough spoken length: about 2.5 words a second. */
+export const estimateSpeechSeconds = (text: string) => text.trim().split(/\s+/).filter(Boolean).length / 2.5;
+/**
+ * Duration for text when the user didn't pick one: the default, grown to fit the text (with
+ * headroom for pauses) up to the server maximum. Only an explicit choice can be "too short".
+ */
+export function fittedVoiceSeconds(text: string, base?: number) {
+  const limits = voiceLimits();
+  const start = typeof base === "number" && Number.isFinite(base) ? base : limits.defaultSeconds;
+  return Math.max(limits.minSeconds, Math.min(limits.maxSeconds, Math.max(start, Math.ceil(estimateSpeechSeconds(text) * 1.15))));
+}
 export function validateVoiceInput(text: unknown, duration?: unknown) {
   const limits = voiceLimits();
-  const seconds = duration === undefined ? limits.defaultSeconds : duration;
+  const seconds = duration === undefined ? (typeof text === "string" ? fittedVoiceSeconds(text) : limits.defaultSeconds) : duration;
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < limits.minSeconds || seconds > limits.maxSeconds) throw new VoiceError(400, "duration_limit", `Choose a voice duration from ${limits.minSeconds} to ${limits.maxSeconds} seconds.`);
   if (typeof text !== "string" || !text.trim()) throw new VoiceError(400, "invalid_input", "There is no spoken text to generate.");
   if (text.length > limits.maxChars) throw new VoiceError(413, "text_limit", `Voice messages allow at most ${limits.maxChars} characters. Ask for a shorter message.`);
-  const estimate = text.trim().split(/\s+/).length / 2.5;
+  const estimate = estimateSpeechSeconds(text);
   if (estimate > seconds) throw new VoiceError(422, "duration_limit", `This text is estimated to need ${Math.ceil(estimate)} seconds, exceeding your ${seconds}-second limit. Shorten it or select a longer duration.`);
   return seconds;
 }

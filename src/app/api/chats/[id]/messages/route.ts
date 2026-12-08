@@ -117,6 +117,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           content,
           agentAction: parseAgentAction(body.agentAction),
           voiceDurationSeconds: voiceDuration,
+          voiceDurationExplicit: requestedVoiceSeconds(content) !== undefined || body.voiceDurationSeconds !== undefined,
           imageIds,
           provider: body.provider,
           timeZone: typeof body.timeZone === "string" ? body.timeZone.slice(0, 64) : undefined,

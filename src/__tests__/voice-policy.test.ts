@@ -1,6 +1,6 @@
 import { beforeAll, afterEach, expect, it, vi } from "vitest";
 import { q } from "@/lib/server/db";
-import { validateVoiceInput, withVoiceBudget } from "@/lib/server/voice-policy";
+import { fittedVoiceSeconds, validateVoiceInput, withVoiceBudget } from "@/lib/server/voice-policy";
 import { verifyVoiceAudio } from "@/lib/server/voice-audio";
 
 beforeAll(async () => {
@@ -13,8 +13,18 @@ it("validates duration, raw text and estimated speech before spending quota", ()
   expect(validateVoiceInput("Hello there")).toBe(60);
   expect(validateVoiceInput("Hello there", 5)).toBe(5);
   for (const duration of [0, 4, 1801, "30", NaN]) expect(() => validateVoiceInput("Hello", duration)).toThrow("Choose a voice duration");
-  expect(() => validateVoiceInput("x".repeat(15001), 1200)).toThrow("15000");
+  expect(() => validateVoiceInput("x".repeat(25001), 1200)).toThrow("25000");
   expect(() => validateVoiceInput("long sentence ".repeat(20), 5)).toThrow("estimated");
+});
+
+it("never rejects long text when no duration was chosen: the limit grows to fit", () => {
+  const reading = "word ".repeat(228); // ~91 seconds, past the 60-second default
+  expect(() => validateVoiceInput(reading, 60)).toThrow("estimated"); // an explicit 60s choice is still enforced
+  const seconds = validateVoiceInput(reading);
+  expect(seconds).toBeGreaterThanOrEqual(92);
+  expect(fittedVoiceSeconds(reading, 60)).toBe(seconds);
+  expect(fittedVoiceSeconds("Hello there", 60)).toBe(60);
+  expect(fittedVoiceSeconds("word ".repeat(10000))).toBe(1200); // capped at the server maximum
 });
 
 it("enforces persistent minute and hour quotas and retry periods", async () => {
