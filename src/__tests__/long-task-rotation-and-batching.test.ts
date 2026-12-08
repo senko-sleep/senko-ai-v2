@@ -216,6 +216,9 @@ describe("fetch_images batch action & smart inference usage", () => {
     const session = {
       pages,
       context: { newPage: vi.fn(async () => makeTab("about:blank")) },
+      // Race tabs are opened through the session so the pop-up blocker doesn't close them.
+      backgroundTab: vi.fn(async () => makeTab("about:blank")),
+      markInspecting: vi.fn(),
       active: () => pages[activeIdx],
       isActive: () => true,
       switchTab: vi.fn(async (idx: number) => { activeIdx = idx; switchedTo.push(idx); }),

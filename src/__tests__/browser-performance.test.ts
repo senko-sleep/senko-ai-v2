@@ -204,12 +204,13 @@ describe("ordered input batching", () => {
 });
 
 function fakeSession() {
-  const page = { title: vi.fn().mockResolvedValue("fixture"), url: () => "https://fixture.test", viewportSize: () => ({ width: 1280, height: 800 }),
+  const page = { title: vi.fn().mockResolvedValue("fixture"), url: () => "https://fixture.test", viewportSize: () => ({ width: 1280, height: 800 }), isClosed: () => false,
     goto: vi.fn().mockResolvedValue(undefined),
     mouse: { move: vi.fn().mockResolvedValue(undefined), click: vi.fn().mockResolvedValue(undefined), wheel: vi.fn().mockResolvedValue(undefined), down: vi.fn().mockResolvedValue(undefined), up: vi.fn().mockResolvedValue(undefined) },
     keyboard: { press: vi.fn().mockResolvedValue(undefined), insertText: vi.fn().mockResolvedValue(undefined) } };
   let frame!: (f: { data: string; sessionId: number; metadata: { deviceWidth: number; deviceHeight: number } }) => void;
-  const cdp = { on: vi.fn((_: string, fn: typeof frame) => { frame = fn; }), send: vi.fn().mockResolvedValue(undefined), detach: vi.fn().mockResolvedValue(undefined) };
+  const cdp = { on: vi.fn((event: string, fn: typeof frame) => { if (event === "Page.screencastFrame") frame = fn; }),
+    send: vi.fn(async (method: string) => method === "Page.getFrameTree" ? { frameTree: { frame: { id: "main" } } } : undefined), detach: vi.fn().mockResolvedValue(undefined) };
   const context = { newCDPSession: vi.fn().mockResolvedValue(cdp) };
   const session = new BrowserSession("fixture", "owner");
   session.context = context as never; session.pages = [page as never]; session.status = "active"; session.takeover = true;

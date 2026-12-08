@@ -35,7 +35,7 @@ function fixture(clickable = false) {
   };
   const session = { pages: [page], active: () => page, isActive: () => true, viewport: () => ({ width: 1280, height: 800 }), beginAgent: vi.fn(), endAgent: vi.fn(), startCast: async () => {}, emitStatus: vi.fn(), emit: vi.fn(),
     tabs: async () => [{ index: 0, title: "Fixture", url, active: true }], screenshot: async () => Buffer.from("test"), recordShot: async () => "shot", persist: async () => {}, schedulePersist: vi.fn(), log: vi.fn(), replay: [],
-    status: "active", watchStall: () => () => {}, responsive: async () => true, recoverPage: vi.fn(), viewerCount: () => 0 };
+    status: "active", watchStall: () => () => {}, responsive: async () => true, recoverPage: vi.fn(), viewerCount: () => 0, markInspecting: vi.fn(), backgroundTab: vi.fn() };
   mocks.open.mockResolvedValue(session);
   return { session, page };
 }

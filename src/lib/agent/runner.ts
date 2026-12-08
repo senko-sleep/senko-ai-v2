@@ -1053,7 +1053,21 @@ export async function runAgent(opts: RunOptions): Promise<void> {
       // The same page state the model already saw in a screenshot needs no second one
       // (after a successful step); a changed or failed state always gets a fresh look.
       const memoryJob = blank ? siteMemory(null).catch(() => "") : null;
-      const obs: Observation | "timeout" | null = blank ? null : await withTimeout(observe(s, (k: string): boolean => withShot && !(lastOk && k === lastShotKey), needA11y || !lastOk), OBSERVE_TIMEOUT_MS, "timeout" as const);
+      // A read that fails is not a frozen tab: only a real timeout counts toward "the page keeps freezing".
+      let observeError: unknown = null;
+      const obs: Observation | "timeout" | null = blank ? null : await withTimeout(
+        observe(s, (k: string): boolean => withShot && !(lastOk && k === lastShotKey), needA11y || !lastOk).catch((e) => { observeError = e; return null; }),
+        OBSERVE_TIMEOUT_MS, "timeout" as const);
+      if (observeError) {
+        const why = observeError instanceof Error ? observeError.message.split("\n")[0] : String(observeError);
+        session.log(`Couldn't read the page (${why.slice(0, 160)}); looking again.`, "warn");
+        if (++unresponsive >= 3) throw new AgentPause(`I couldn't read the page (${why.slice(0, 160)}). Progress is saved: press Resume to try again.`, "stuck");
+        // A closed tab: carry on in whatever tab is left instead of reloading a page that's gone.
+        if (page.isClosed?.()) await s.ensureTab?.(page.url()).catch(() => null);
+        history.push(`(Reading ${host(page.url())} failed: ${why.slice(0, 120)}. Look at it again.)`);
+        lastOk = false;
+        continue;
+      }
       if (obs === "timeout") {
         // The tab didn't answer at all: replace it (same address) and look again.
         if (++unresponsive >= 3) {
@@ -1502,7 +1516,8 @@ export async function runAgent(opts: RunOptions): Promise<void> {
             let winner: { page: Page; url: string } | null = null;
 
             const tryOne = async (target: string): Promise<{ page: Page; url: string }> => {
-              const tab = await s.context.newPage();
+              // Opened through the session: a bare context.newPage() is taken for a pop-up and closed.
+              const tab = await s.backgroundTab();
               probePages.push(tab);
               try {
                 const resp = await tab.goto(target, { waitUntil: "domcontentloaded", timeout: RACE_TIMEOUT_MS });
@@ -1547,13 +1562,13 @@ export async function runAgent(opts: RunOptions): Promise<void> {
               break;
             }
 
-            // Promote the winning tab to active in the session.
+            // Show the winning tab: it becomes the active tab the agent reads and the viewer streams.
             const winIdx = s.pages.indexOf(winner.page);
             if (winIdx >= 0) {
               await s.switchTab(winIdx).catch(() => {});
             } else {
-              // If session.pages didn't auto-register the tab yet, navigate active tab or bring winner forward.
-              await winner.page.bringToFront().catch(() => {});
+              // The winner isn't a session tab (it was closed meanwhile): open its address in the active tab.
+              await p.goto(winner.url, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
             }
             const closedCount = Math.max(0, candidates.length - 1);
             result = `Opened fastest site ${host(winner.url)} (${winner.url}); closed ${closedCount} slower/blocked tab${closedCount === 1 ? "" : "s"}${failures.length ? ` (${failures.slice(0, 3).join("; ")})` : ""}.`;
