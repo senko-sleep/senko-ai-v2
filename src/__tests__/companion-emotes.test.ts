@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emoteFromText, isStoryRequest } from "@/lib/companion/bus";
+import { emoteFromText, isStoryRequest, newThoughtLines, thoughtLine } from "@/lib/companion/bus";
 
 describe("companion emotes from reply text", () => {
   it("makes the face it types", () => {
@@ -23,5 +23,21 @@ describe("companion emotes from reply text", () => {
     expect(isStoryRequest("tell me a audio bed time story")).toBe(true);
     expect(isStoryRequest("read me a fairy tale")).toBe(true);
     expect(isStoryRequest("the history of rome")).toBe(false);
+  });
+});
+
+describe("thought lines for the room", () => {
+  it("turns reasoning into short lines, not keywords", () => {
+    expect(thoughtLine("Okay, the user is asking for a calm bedtime story.")).toBe("they want a calm bedtime story");
+    expect(thoughtLine("Let me check **the** episode list")).toBe("check the episode list");
+    expect(thoughtLine("I need to compare a very long list of sources on whether this anime is worth watching").length).toBeLessThanOrEqual(47);
+  });
+
+  it("only hands over finished sentences, once each", () => {
+    const text = "First, find the fox. Then make it sleepy. And then";
+    const a = newThoughtLines(text, 0);
+    expect(a.lines).toEqual(["find the fox", "make it sleepy"]);
+    const b = newThoughtLines(text + " it dreams.", a.next);
+    expect(b.lines).toEqual(["and then it dreams"]);
   });
 });

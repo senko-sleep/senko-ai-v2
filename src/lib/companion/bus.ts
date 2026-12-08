@@ -136,6 +136,43 @@ export function isStoryRequest(text: string): boolean {
   return /\bbed\s*-?\s*time\b|\bstor(y|ies)\b|\bfairy\s*tales?\b|\blullab(y|ies)\b|\bonce upon a time\b|\bread (me|us) (a|something)\b|\bhelp me (fall a)?sleep\b/i.test(text || "");
 }
 
+/** A line of its thinking, for the room to show (not part of the snapshot: it's a stream). */
+export interface Thought { text: string; kind: TopicKind; at: number }
+const thoughtListeners = new Set<(t: Thought) => void>();
+const keyListeners = new Set<(k: { text: string; word: string; at: number }) => void>();
+let lastThought = "";
+
+/** Markdown and filler off, cut at a word boundary: a short line that fits beside the chat. */
+export function thoughtLine(text: string, max = 46): string {
+  let t = (text || "")
+    .replace(/```[\s\S]*?(```|$)/g, " ").replace(/`([^`]*)`/g, "$1").replace(/https?:\/\/(www\.)?/g, "")
+    .replace(/[*_#>~|[\]]+/g, " ").replace(/\s+/g, " ").trim()
+    .replace(/^(okay|ok|so|well|alright|now|hmm+|first|then|next|also)[,.:]?\s+/i, "")
+    .replace(/^(the user|user)\s+(is asking|asks|wants|asked)( me)?( to| for| about)?\s*/i, "they want ")
+    .replace(/^i (need|should|will|'ll|must|want) to\s+/i, "")
+    .replace(/^let me\s+/i, "");
+  if (!t) return "";
+  t = t[0].toLowerCase() + t.slice(1);
+  if (t.length <= max) return t.replace(/[.:;,]$/, "");
+  const cut = t.slice(0, max);
+  return cut.slice(0, Math.max(cut.lastIndexOf(" "), max * 0.6)).replace(/[,.:;\s]+$/, "") + "…";
+}
+
+/** The newest finished sentences of a growing piece of reasoning, from a given offset. */
+export function newThoughtLines(text: string, from: number): { lines: string[]; next: number } {
+  const lines: string[] = [];
+  const re = /[^.!?\n]+[.!?\n]+/g;
+  re.lastIndex = from;
+  let m: RegExpExecArray | null;
+  let next = from;
+  while ((m = re.exec(text))) {
+    next = m.index + m[0].length;
+    const line = thoughtLine(m[0]);
+    if (line.length >= 8) lines.push(line);
+  }
+  return { lines, next };
+}
+
 let snap: CompanionSnapshot = { ai: "idle", mood: "calm", level: 0, pulse: null, mode: "chat", topic: null, point: null, emote: null, activity: null };
 /** The companion is asleep: the room dims with it. */
 let sleeping = false;
@@ -205,6 +242,22 @@ export const companion = {
     set({ emote: { emotion, at: performance.now(), ms } });
   },
   setActivity(activity: Activity) { set({ activity }); },
+  /** A line of what it's thinking or doing right now ("checking the episode list"). */
+  think(text: string, kind: TopicKind = "thinking") {
+    const line = thoughtLine(text);
+    if (!line || line === lastThought) return;
+    lastThought = line;
+    const t = { text: line, kind, at: performance.now() };
+    for (const fn of thoughtListeners) fn(t);
+  },
+  onThought(fn: (t: Thought) => void) { thoughtListeners.add(fn); return () => { thoughtListeners.delete(fn); }; },
+  /** What the user is typing, so the room can stir with it. */
+  key(text: string) {
+    const word = (text.match(/([\p{L}\p{N}'-]{2,})\s*$/u)?.[1] || "").slice(0, 20);
+    const k = { text, word, at: performance.now() };
+    for (const fn of keyListeners) fn(k);
+  },
+  onKey(fn: (k: { text: string; word: string; at: number }) => void) { keyListeners.add(fn); return () => { keyListeners.delete(fn); }; },
   setLevel(level: number) { set({ level: Math.max(0, Math.min(1, level)) }); },
   pulse(kind: PulseKind, rect?: Rect) { set({ pulse: { kind, at: performance.now(), rect } }); },
   /** The user is typing: listen for a moment, then go back to whatever the AI is doing. */

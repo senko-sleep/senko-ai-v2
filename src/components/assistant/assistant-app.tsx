@@ -28,7 +28,7 @@ import { createLiveBus } from "./live-view";
 import { createInputChannel, deliverInputBatch, InputTransportError, INPUT_PROTOCOL_VERSION, type BrowserInput } from "@/lib/live-input";
 import { connectLiveStream } from "@/lib/live-wire";
 import * as API from "./api";
-import { companion, emoteFromText, isStoryRequest } from "@/lib/companion/bus";
+import { companion, emoteFromText, isStoryRequest, newThoughtLines } from "@/lib/companion/bus";
 import {
   errorFromResponse,
   fromStored,
@@ -1761,6 +1761,23 @@ export default function AssistantApp() {
     if (last?.content && scan.at < last.content.length) companion.emote(emoteFromText(last.content.slice(scan.at)), 3200);
     if (last) scan.at = last.content?.length || 0;
   }, [busy]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Its train of thought for the room: reasoning as it streams, the steps it takes, what it searches.
+  const thoughtScan = useRef<{ id: string | null; at: number }>({ id: null, at: 0 });
+  const streamingThoughts = streamingMsg?.thoughts || "";
+  useEffect(() => {
+    const scan = thoughtScan.current;
+    if (!streamingId) return;
+    if (scan.id !== streamingId) { scan.id = streamingId; scan.at = 0; }
+    const { lines, next } = newThoughtLines(streamingThoughts, scan.at);
+    scan.at = next;
+    for (const line of lines.slice(-3)) companion.think(line, topicKind);
+  }, [streamingId, streamingThoughts]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stepLabel = streamingMsg ? [...(streamingMsg.miniAgentSteps || [])].reverse().find((s) => s.status === "running")?.label || streamingMsg.miniAgentLabel || "" : "";
+  useEffect(() => { if (stepLabel) companion.think(stepLabel, "search"); }, [stepLabel]);
+  const searchQuery = streamingMsg?.search?.query || "";
+  useEffect(() => { if (searchQuery) companion.think(`searching “${searchQuery}”`, "search"); }, [searchQuery]);
+  const trailLast = (() => { const tr = streamingMsg?.agent?.trail || []; const l = tr[tr.length - 1]; return l ? (typeof l === "string" ? l : l.label) : ""; })();
+  useEffect(() => { if (trailLast) companion.think(trailLast, "browse"); }, [trailLast]);
   // Bedtime stories get their own look (a nightcap) while it tells them.
   const lastUserRequest = useMemo(() => [...messages].reverse().find((m) => m.role === "user")?.content || "", [messages]);
   useEffect(() => { companion.setActivity(isStoryRequest(lastUserRequest) ? "story" : null); }, [lastUserRequest]);

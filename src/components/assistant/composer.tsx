@@ -161,7 +161,7 @@ export function Composer({
         <textarea
           ref={inputRef}
           value={value}
-          onChange={(e) => { onChange(e.target.value); companion.typing(); }}
+          onChange={(e) => { onChange(e.target.value); companion.typing(); companion.key(e.target.value); }}
           onFocus={() => onFocusChange?.(true)}
           onBlur={() => onFocusChange?.(false)}
           onKeyDown={(e) => {
