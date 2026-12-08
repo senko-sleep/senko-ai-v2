@@ -38,8 +38,12 @@ export async function prepareSpokenReply(
   }
   const issue = spokenDraftIssue(current, maxWords, maxChars, minWords);
   if (!issue) return current;
-  const revised = await rewrite(issue, current);
+  const revised = await rewrite(issue, current).catch(() => "");
   const remaining = spokenDraftIssue(revised, maxWords, maxChars, minWords);
-  if (remaining) throw new Error(`Could not prepare the audio reply: ${remaining}`);
-  return revised;
+  if (!remaining) return revised;
+  // Missing the word target (a bit long or short) is no reason to skip the audio: record the
+  // closest usable draft. Only a draft that can't be spoken at all is refused.
+  const usable = [revised, current].find(d => !spokenDraftIssue(d, Infinity, maxChars, 0));
+  if (usable) return usable;
+  throw new Error(`Could not prepare the audio reply: ${remaining}`);
 }

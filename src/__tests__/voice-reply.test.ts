@@ -43,9 +43,19 @@ describe("spoken replies before synthesis", () => {
     expect(await prepareSpokenReply(text, 42, 1500, rewrite)).toContain("held hands");
     expect(rewrite).toHaveBeenCalledTimes(1);
   });
-  it("fails explicitly if the rewrite is still invalid, without clipping", async () => {
+  it("records a rewrite that only misses its word target instead of skipping the audio, without clipping", async () => {
     const rewrite = vi.fn(async () => "long ".repeat(100));
-    await expect(prepareSpokenReply("I can't send audio.", 42, 1500, rewrite)).rejects.toThrow("speaking budget");
+    expect(await prepareSpokenReply("I can't send audio.", 42, 1500, rewrite)).toBe("long ".repeat(100));
+    expect(rewrite).toHaveBeenCalledTimes(1);
+  });
+  it("keeps a long original draft when the rewrite fails", async () => {
+    const draft = "Haruka watched the moonlight. ".repeat(60);
+    const rewrite = vi.fn(async () => { throw new Error("provider down"); });
+    expect(await prepareSpokenReply(draft, 96, 25000, rewrite)).toBe(draft);
+  });
+  it("fails explicitly only when no draft can be spoken at all", async () => {
+    const rewrite = vi.fn(async () => "I cannot record a voice message.");
+    await expect(prepareSpokenReply("I can't send audio.", 42, 1500, rewrite)).rejects.toThrow("audio capability");
     expect(rewrite).toHaveBeenCalledTimes(1);
   });
 });

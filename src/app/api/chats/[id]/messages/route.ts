@@ -2,8 +2,8 @@ import { NextRequest } from "next/server";
 import { addMessage, maybeTitle, requireChat, truncateMessagesFrom, type TruncateTarget } from "@/lib/server/chats";
 import { errorResponse, HttpError, identify } from "@/lib/server/identity";
 import { reply } from "@/lib/server/reply";
-import { detectVoiceRequest, requestedVoiceSeconds, suggestedVoiceSeconds } from "@/lib/voice/intent";
-import { validateVoiceInput } from "@/lib/server/voice-policy";
+import { requestedVoiceSeconds, suggestedVoiceSeconds } from "@/lib/voice/intent";
+import { validateVoiceInput, voiceLimits } from "@/lib/server/voice-policy";
 import type { AgentAction } from "@/lib/agent/task";
 import type { DiscoveryAction } from "@/lib/discovery/types";
 
@@ -71,9 +71,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const content = String(body.content || "").slice(0, 100_000);
   const imageIds = Array.isArray(body.imageIds) ? body.imageIds.filter((x) => typeof x === "string").slice(0, 20) : [];
   if (!content.trim() && !imageIds.length) return errorResponse(new HttpError(400, "Message is empty."));
-  const voiceDuration = requestedVoiceSeconds(content) ?? body.voiceDurationSeconds ?? suggestedVoiceSeconds(content);
+  // A length read from the message ("a 30 minute story") is clamped to what the server allows,
+  // never refused: the user asked for audio and should get the closest recording possible.
+  const spokenLength = requestedVoiceSeconds(content);
+  const limits = voiceLimits();
+  const voiceDuration = (spokenLength !== undefined ? Math.max(limits.minSeconds, Math.min(limits.maxSeconds, Math.round(spokenLength))) : undefined) ?? body.voiceDurationSeconds ?? suggestedVoiceSeconds(content);
   try {
-    if (detectVoiceRequest(content) || body.voiceDurationSeconds !== undefined) validateVoiceInput("Voice request", voiceDuration);
+    if (body.voiceDurationSeconds !== undefined) validateVoiceInput("Voice request", body.voiceDurationSeconds);
   } catch (error) { return errorResponse(error); }
 
   if (body.truncateFrom && typeof body.truncateFrom === "object") {
@@ -117,7 +121,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           content,
           agentAction: parseAgentAction(body.agentAction),
           voiceDurationSeconds: voiceDuration,
-          voiceDurationExplicit: requestedVoiceSeconds(content) !== undefined || body.voiceDurationSeconds !== undefined,
           imageIds,
           provider: body.provider,
           timeZone: typeof body.timeZone === "string" ? body.timeZone.slice(0, 64) : undefined,
