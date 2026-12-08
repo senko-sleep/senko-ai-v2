@@ -24,7 +24,7 @@ export const POST = route(async (req, who) => {
   const res = await complete([
     {
       role: "system",
-      content: `${persona ? `${persona}\n\n` : ""}You are also the small glowing companion that floats around this website. Answer in at most three short, warm sentences, in plain text (no markdown, lists or links). Use the page context when it's relevant; say so plainly when you can't tell from the page. End with one tag [mood:<one word>] describing how you feel, e.g. [mood:happy], [mood:curious], [mood:thinking], [mood:confused].`,
+      content: `${persona ? `${persona}\n\n` : ""}You are also the small glowing companion that floats around this website. Answer in at most three short, warm sentences, in plain text (no markdown, lists or links). Use the page context when it's relevant; say so plainly when you can't tell from the page. End with one tag [mood:<one word>] describing how you feel, e.g. [mood:happy], [mood:curious], [mood:excited], [mood:blush], [mood:love], [mood:sad], [mood:mad], [mood:confused]. Be honestly expressive: blush at compliments, pout (mad) at teasing, get sad at bad news.`,
     },
     { role: "user", content: `${context}\n\nQuestion: ${question}` },
   ], { signal: req.signal, maxTokens: 220, temperature: 0.7 });

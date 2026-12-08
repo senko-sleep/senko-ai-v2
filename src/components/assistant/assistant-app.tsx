@@ -1732,6 +1732,30 @@ export default function AssistantApp() {
   }, [busy, streamingHasText]); // eslint-disable-line react-hooks/exhaustive-deps
   const lastMood = useMemo(() => [...messages].reverse().find((m) => m.role === "assistant" && !m.pending)?.mood, [messages]);
   useEffect(() => { companion.setMood(lastMood); }, [lastMood]);
+  useEffect(() => { companion.setMode(mode); }, [mode]);
+  // The room shows what the AI is working on: the request, the page it's on, what it searched for.
+  const streamingMsg = streamingId ? messages.find((m) => m.id === streamingId) : undefined;
+  const lastUserText = busy ? [...messages].reverse().find((m) => m.role === "user")?.content || "" : "";
+  const trailTail = (streamingMsg?.agent?.trail || []).slice(-2).map((t) => (typeof t === "string" ? t : `${t.label} ${t.url || ""}`)).join(" ");
+  const topicText = busy ? [streamingMsg?.search?.query, browser.running ? browser.url : "", trailTail, lastUserText].filter(Boolean).join(" ") : "";
+  const topicKind = browser.running || streamingMsg?.agent ? "browse" : streamingMsg?.search ? "search" : streamingMsg?.codeTask ? "code" : "thinking";
+  useEffect(() => { companion.setTopic(topicText, topicKind); }, [topicText, topicKind]);
+  // New pictures in a reply: the companion notices them.
+  const lastImageCount = useMemo(() => {
+    const m = [...messages].reverse().find((x) => x.role === "assistant");
+    return m ? (m.imageIds?.length || 0) + (m.videos?.length || 0) : 0;
+  }, [messages]);
+  const seenImages = useRef(0);
+  useEffect(() => {
+    if (lastImageCount > seenImages.current) companion.pulse("images");
+    seenImages.current = lastImageCount;
+  }, [lastImageCount]);
+  // Coming from another page with "take me to Agent mode".
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem("senko.wantAgent")) { sessionStorage.removeItem("senko.wantAgent"); changeMode("agent"); }
+    } catch { /* private mode */ }
+  }, []);
 
   const lastAssistantFollowUps = useMemo(() => {
     if (!lastAssistantId || busy) return [];
@@ -1853,6 +1877,7 @@ export default function AssistantApp() {
                   key={m}
                   type="button"
                   role="radio"
+                  data-companion-target={`mode-${m}`}
                   aria-checked={active}
                   onClick={() => changeMode(m)}
                   disabled={busy}
@@ -2039,7 +2064,7 @@ export default function AssistantApp() {
               />
             </div>
           ) : (
-              <div ref={listRef} onScroll={onListScroll} className="sk-scroll min-h-0 flex-1 overflow-y-auto" aria-live="polite" aria-busy={busy}>
+              <div ref={listRef} onScroll={onListScroll} className="sk-scroll sk-chat-list min-h-0 flex-1 overflow-y-auto" aria-live="polite" aria-busy={busy}>
                 <div data-companion-content="" className="mx-auto w-full max-w-[700px] space-y-5 px-4 pb-6 pt-4 sm:px-6">
                   {chatLoading ? (
                     <div className="flex justify-center pt-12 text-[var(--sk-faint)]">

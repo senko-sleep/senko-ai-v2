@@ -6,7 +6,7 @@
  * Rendering is procedural (WebGL, see orb-renderer); behaviour is a little physics + a mind.
  */
 
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { companion, PALETTES, type CompanionSnapshot, type Emotion } from "@/lib/companion/bus";
 import { hexToRgb, OrbRenderer, type OrbLook } from "./orb-renderer";
@@ -25,22 +25,36 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const approach = (cur: number, to: number, rate: number, dt: number) => cur + (to - cur) * (1 - Math.exp(-rate * dt));
 
 /** How each emotion holds its face and body. */
-const FACES: Record<Emotion, { open: number; smile: number; eye: number; skew: number; energy: number; wobble: number; bright: number }> = {
-  calm: { open: 0.92, smile: 0, eye: 1, skew: 0, energy: 0.35, wobble: 0, bright: 1 },
-  curious: { open: 1, smile: 0, eye: 1.08, skew: 0.35, energy: 0.55, wobble: 0.1, bright: 1.05 },
-  happy: { open: 1, smile: 1, eye: 1.05, skew: 0, energy: 0.7, wobble: 0.25, bright: 1.1 },
-  confused: { open: 0.85, smile: 0, eye: 0.95, skew: -0.9, energy: 0.45, wobble: 0.15, bright: 0.95 },
-  thinking: { open: 0.7, smile: 0, eye: 0.95, skew: 0.2, energy: 0.95, wobble: 0.05, bright: 1.05 },
-  listening: { open: 1, smile: 0.15, eye: 1.1, skew: 0, energy: 0.6, wobble: 0.05, bright: 1.05 },
-  speaking: { open: 0.95, smile: 0.35, eye: 1, skew: 0, energy: 0.85, wobble: 0.12, bright: 1.12 },
-  surprised: { open: 1, smile: 0, eye: 1.35, skew: 0, energy: 0.9, wobble: 0.6, bright: 1.2 },
-  sleepy: { open: 0, smile: 0, eye: 1, skew: 0, energy: 0.12, wobble: 0, bright: 0.62 },
+interface Face {
+  open: number; smile: number; eye: number; skew: number; energy: number; wobble: number; bright: number;
+  /** Resting mouth curve (-1 frown .. 1 smile) and how visible it is. */
+  curve: number; show: number;
+  blush?: number; anger?: number; sad?: number; love?: number;
+}
+const FACES: Record<Emotion, Face> = {
+  calm: { open: 0.92, smile: 0, eye: 1, skew: 0, energy: 0.35, wobble: 0, bright: 1, curve: 0.45, show: 0.65 },
+  curious: { open: 1, smile: 0, eye: 1.08, skew: 0.35, energy: 0.55, wobble: 0.1, bright: 1.05, curve: 0.1, show: 0.55 },
+  happy: { open: 1, smile: 1, eye: 1.05, skew: 0, energy: 0.7, wobble: 0.25, bright: 1.1, curve: 1, show: 1 },
+  confused: { open: 0.85, smile: 0, eye: 0.95, skew: -0.9, energy: 0.45, wobble: 0.15, bright: 0.95, curve: -0.35, show: 0.85 },
+  thinking: { open: 0.7, smile: 0, eye: 0.95, skew: 0.2, energy: 0.95, wobble: 0.05, bright: 1.05, curve: -0.15, show: 0.5 },
+  listening: { open: 1, smile: 0.15, eye: 1.1, skew: 0, energy: 0.6, wobble: 0.05, bright: 1.05, curve: 0.5, show: 0.6 },
+  speaking: { open: 0.95, smile: 0.35, eye: 1, skew: 0, energy: 0.85, wobble: 0.12, bright: 1.12, curve: 0.5, show: 0.6 },
+  surprised: { open: 1, smile: 0, eye: 1.35, skew: 0, energy: 0.9, wobble: 0.6, bright: 1.2, curve: 0, show: 0 },
+  sleepy: { open: 0, smile: 0, eye: 1, skew: 0, energy: 0.12, wobble: 0, bright: 0.62, curve: 0, show: 0.4 },
+  blush: { open: 1, smile: 1, eye: 1, skew: 0, energy: 0.6, wobble: 0.2, bright: 1.08, curve: 0.8, show: 1, blush: 1 },
+  mad: { open: 1, smile: 0, eye: 1.02, skew: 0, energy: 1, wobble: 0.3, bright: 1.1, curve: -0.9, show: 1, anger: 1 },
+  sad: { open: 0.85, smile: 0, eye: 1.05, skew: 0, energy: 0.2, wobble: 0, bright: 0.85, curve: -1, show: 1, sad: 1 },
+  love: { open: 1, smile: 0, eye: 1.1, skew: 0, energy: 0.8, wobble: 0.2, bright: 1.15, curve: 1, show: 1, love: 1, blush: 0.55 },
+  excited: { open: 1, smile: 0.5, eye: 1.22, skew: 0, energy: 1, wobble: 0.4, bright: 1.2, curve: 1, show: 1 },
 };
+/** Strong feelings the AI reports show for a while, then settle back to calm. */
+const PASSING: Emotion[] = ["blush", "mad", "sad", "love", "excited", "surprised"];
 
-type Behaviour = "hover" | "wander" | "follow" | "perch" | "inspect" | "rest" | "sleep" | "drag";
+type Behaviour = "hover" | "wander" | "follow" | "perch" | "inspect" | "rest" | "sleep" | "drag" | "point";
 
 export default function Companion() {
   const pathname = usePathname();
+  const router = useRouter();
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [saved, setSaved] = useState<Saved | null>(null);
@@ -49,6 +63,8 @@ export default function Companion() {
   const [bubble, setBubble] = useState<{ text: string; shown: number } | null>(null);
   const [side, setSide] = useState<"left" | "right">("left");
   const [label, setLabel] = useState("Resting");
+  const [mode, setModeState] = useState(companion.get().mode);
+  useEffect(() => companion.subscribe((s) => setModeState(s.mode)), []);
   const savedRef = useRef<Saved | null>(null);
   const mind = useRef({
     behaviour: "hover" as Behaviour,
@@ -59,6 +75,9 @@ export default function Companion() {
     scrollLook: 0,
     talking: 0,
     hop: 0,
+    moodAt: 0,
+    pet: 0,
+    pokes: [] as number[],
   });
   savedRef.current = saved;
 
@@ -102,7 +121,16 @@ export default function Companion() {
     let target = { x: p.x, y: p.y };
     let stiffness = 6, damping = 4.2;
     const look = { x: 0, y: 0, tx: 0, ty: 0, nextSaccade: 0 };
-    const face = { open: 1, smile: 0, eye: 1, skew: 0, energy: 0.4, wobble: 0, bright: 1, mouth: 0, tilt: 0, sx: 1, sy: 1 };
+    const face = {
+      open: 1, smile: 0, eye: 1, skew: 0, energy: 0.4, wobble: 0, bright: 1, mouth: 0, tilt: 0, sx: 1, sy: 1,
+      blush: 0, anger: 0, sad: 0, love: 0, curve: 0.4, show: 0.6, tear: -1, pointDir: 0, pointAmt: 0,
+    };
+    let nextTear = 0;
+    let nextHop = 0;
+    // Pointing at something: where, until when, and what to do once it's there.
+    let pointing: { el: Element; until: number; arrived: number; then?: () => void } | null = null;
+    const pointedAt = new WeakSet<Element>();
+    let nextNotice = 0;
     let blink = { next: performance.now() + rand(1500, 4000), phase: -1, double: false };
     let colors = PALETTES.calm.map(hexToRgb);
     let snap: CompanionSnapshot = companion.get();
@@ -170,6 +198,26 @@ export default function Companion() {
     let nextClearCheck = 0;
     let wasAsleep = false;
     const choose = (now: number) => {
+      if (pointing) {
+        const r = pointing.el.isConnected ? pointing.el.getBoundingClientRect() : null;
+        if (!r || now > pointing.until) { pointing.el.classList.remove("sk-companion-pointed"); pointing = null; companion.clearPoint(); m.until = 0; }
+        else {
+          m.behaviour = "point";
+          const s = size();
+          // Beside it, on whichever side has room, a little above center.
+          const right = r.right + s * 0.95 < W();
+          target = { x: right ? r.right + s * 0.75 : Math.max(s * 0.7, r.left - s * 0.75), y: clamp(r.top + r.height / 2 - s * 0.15, s * 0.7, H() - s * 0.7) };
+          if (!right && r.left - s * 0.75 < s * 0.7) target = { x: clamp(r.left + r.width / 2, s, W() - s), y: r.bottom + s * 0.75 < H() ? r.bottom + s * 0.7 : r.top - s * 0.7 };
+          stiffness = 11; damping = 6.5;
+          return;
+        }
+      }
+      // Things that need you: the companion points them out once.
+      if (now > nextNotice) {
+        nextNotice = now + 900;
+        const dialog = document.querySelector(".sk [role=alertdialog]");
+        if (dialog && !pointedAt.has(dialog)) { pointedAt.add(dialog); companion.point(dialog); }
+      }
       const sleeping = now - m.lastActive > 45_000 && snap.ai === "idle";
       const composer = document.querySelector<HTMLElement>("[data-companion-perch]")?.getBoundingClientRect();
       const latest = [...document.querySelectorAll<HTMLElement>("[data-companion-message]")].pop()?.getBoundingClientRect();
@@ -219,12 +267,18 @@ export default function Companion() {
     const emotionNow = (now: number): Emotion => {
       if (m.behaviour === "sleep") return "sleepy";
       if (m.reaction && now < m.reaction.until) return m.reaction.emotion;
+      if (m.pet > 3.5) return "love";
+      if (m.pet > 1) return "blush";
       switch (snap.ai) {
         case "thinking": return "thinking";
         case "speaking": case "voice": return "speaking";
         case "listening": return "listening";
         case "error": return "confused";
-        default: return snap.mood === "sleepy" ? "calm" : snap.mood;
+        default:
+          if (snap.mood === "sleepy") return "calm";
+          // A strong feeling lingers for a while after the reply, then it settles.
+          if (PASSING.includes(snap.mood) && now - m.moodAt > 14_000) return "calm";
+          return snap.mood;
       }
     };
 
@@ -232,9 +286,27 @@ export default function Companion() {
       const prev = snap;
       snap = s;
       const now = performance.now();
+      if (s.mood !== prev.mood) m.moodAt = now;
+      if (s.point && s.point !== prev.point) {
+        pointing?.el.classList.remove("sk-companion-pointed");
+        pointing = { el: s.point.el, until: now + 3600, arrived: 0, then: s.point.then };
+        s.point.el.classList.add("sk-companion-pointed");
+        m.reaction = { emotion: "excited", until: now + 1200 };
+        if (s.point.say) setBubble({ text: s.point.say, shown: 0 });
+        wake(now);
+      }
       if (s.pulse && s.pulse !== prev.pulse) {
-        if (s.pulse.kind === "done") { m.reaction = { emotion: "happy", until: now + 2600 }; m.hop = 1; }
-        if (s.pulse.kind === "error") m.reaction = { emotion: "confused", until: now + 3000 };
+        if (s.pulse.kind === "done") { m.reaction = { emotion: PASSING.includes(s.mood) ? s.mood : "happy", until: now + 2600 }; m.hop = 1; }
+        if (s.pulse.kind === "error") m.reaction = { emotion: "sad", until: now + 4000 };
+        if (s.pulse.kind === "images") {
+          m.reaction = { emotion: "excited", until: now + 2500 }; m.hop = 1;
+          // Show off the new pictures once they've laid out.
+          setTimeout(() => {
+            const msgs = document.querySelectorAll("[data-companion-message]");
+            const img = msgs[msgs.length - 1]?.querySelector("img, video");
+            if (img) companion.point(img);
+          }, 700);
+        }
         if (s.pulse.kind === "message") m.reaction = { emotion: "curious", until: now + 1500 };
         wake(now);
       }
@@ -253,6 +325,11 @@ export default function Companion() {
 
     const onPointer = (e: PointerEvent) => {
       const now = performance.now();
+      // Petting: rubbing the cursor over it makes it blush, then fall in love.
+      if (!dragging && m.pointer.x >= 0 && Math.hypot(e.clientX - p.x, e.clientY - p.y) < size() * 0.5) {
+        m.pet = Math.min(6, m.pet + Math.hypot(e.clientX - m.pointer.x, e.clientY - m.pointer.y) / 160);
+        if (m.pet > 1 && Math.random() < 0.02) chirp(savedRef.current!, 520, 700);
+      }
       m.pointer = { x: e.clientX, y: e.clientY, t: now };
       wake(now);
       if (dragging) {
@@ -301,7 +378,24 @@ export default function Companion() {
       if (!dragging) return;
       const d = dragging;
       dragging = null;
-      if (!d.moved) { m.behaviour = "hover"; m.until = 0; setMenu((o) => !o); chirp(savedRef.current!, 660, 990); return; }
+      if (!d.moved) {
+        const now = performance.now();
+        m.pokes = [...m.pokes.filter((t) => now - t < 1600), now];
+        m.behaviour = "hover"; m.until = 0;
+        if (m.pokes.length >= 3) {
+          // Poked too many times: it puffs up and gets mad.
+          m.pokes = [];
+          m.reaction = { emotion: "mad", until: now + 3200 };
+          impact = 1;
+          setMenu(false);
+          chirp(savedRef.current!, 300, 180);
+          return;
+        }
+        impact = Math.max(impact, 0.35);
+        setMenu((o) => !o);
+        chirp(savedRef.current!, 660, 990);
+        return;
+      }
       const a = d.hist[0], b = d.hist[d.hist.length - 1];
       const dt = Math.max(16, b.t - a.t) / 1000;
       v.x = clamp((b.x - a.x) / dt, -2600, 2600); v.y = clamp((b.y - a.y) / dt, -2600, 2600);
@@ -367,6 +461,7 @@ export default function Companion() {
       }
       impact = approach(impact, 0, 3.2, dt);
       m.hop = approach(m.hop, 0, 2.5, dt);
+      m.pet = approach(m.pet, 0, 0.35, dt);
 
       // Face and body follow the emotion.
       const emotion = emotionNow(now);
@@ -380,6 +475,33 @@ export default function Companion() {
       face.energy = approach(face.energy, f.energy + level * 0.3, 3, dt);
       face.bright = approach(face.bright, f.bright + level * 0.15, 3, dt);
       face.wobble = approach(face.wobble, f.wobble + impact * 0.9 + level * 0.25, 6, dt);
+      face.blush = approach(face.blush, f.blush ?? 0, 4, dt);
+      face.anger = approach(face.anger, f.anger ?? 0, 7, dt);
+      face.sad = approach(face.sad, f.sad ?? 0, 4, dt);
+      face.love = approach(face.love, f.love ?? 0, 6, dt);
+      face.curve = approach(face.curve, f.curve, 6, dt);
+      face.show = approach(face.show, f.show, 6, dt);
+      // Surprise opens a little "o"; it has to come from somewhere when it isn't talking.
+      if (emotion === "surprised" && !m.talking) face.mouth = approach(face.mouth, 0.3, 12, dt);
+      // Sad: now and then a tear rolls down.
+      if (emotion === "sad") {
+        if (face.tear < 0 && now > nextTear) face.tear = 0;
+        if (face.tear >= 0) { face.tear += dt / 1.8; if (face.tear >= 1) { face.tear = -1; nextTear = now + rand(1500, 3500); } }
+      } else face.tear = -1;
+      // Excited: little bounces.
+      if (emotion === "excited" && now > nextHop) { m.hop = 1; nextHop = now + rand(650, 1100); }
+      // Pointing: reach toward the thing once it's close; act on it after a beat.
+      if (pointing) {
+        const r = pointing.el.getBoundingClientRect();
+        const ex = clamp(p.x, r.left, r.right) , ey = clamp(p.y, r.top, r.bottom);
+        const toX = (r.left + r.width / 2) * 0.5 + ex * 0.5, toY = (r.top + r.height / 2) * 0.5 + ey * 0.5;
+        face.pointDir = Math.atan2(-(toY - p.y), toX - p.x) - face.tilt;
+        const close = Math.hypot(target.x - p.x, target.y - p.y) < s * 0.6;
+        face.pointAmt = approach(face.pointAmt, close ? 1 : 0.3, 6, dt);
+        look.tx = clamp((toX - p.x) / 160, -1, 1); look.ty = clamp(-(toY - p.y) / 160, -1, 1); look.nextSaccade = now + 300;
+        if (close && !pointing.arrived) pointing.arrived = now;
+        if (pointing.then && pointing.arrived && now - pointing.arrived > 1100) { const fn = pointing.then; pointing.then = undefined; fn(); }
+      } else face.pointAmt = approach(face.pointAmt, 0, 5, dt);
       const pal = PALETTES[emotion === "speaking" && snap.ai === "voice" ? "voice" : emotion].map(hexToRgb);
       colors = colors.map((c, i) => c.map((ch, j) => approach(ch, pal[i][j], 2.2, dt)) as [number, number, number]);
 
@@ -404,6 +526,8 @@ export default function Companion() {
       // Where it looks: the cursor, what it's inspecting, or little saccades of its own.
       if (now > look.nextSaccade) {
         if (emotion === "thinking") { look.tx = rand(-0.9, -0.3); look.ty = rand(0.4, 0.9); }
+        else if (emotion === "blush") { look.tx = Math.random() < 0.5 ? -0.8 : 0.8; look.ty = -0.5; } // shy: looks away
+        else if (emotion === "sad") { look.tx = rand(-0.3, 0.3); look.ty = -0.7; }
         else if (m.pointer.x >= 0 && now - m.pointer.t < 4000 && Math.random() < 0.75) {
           look.tx = clamp((m.pointer.x - p.x) / 420, -1, 1); look.ty = clamp(-(m.pointer.y - p.y) / 420, -1, 1);
         } else if (emotion === "listening" || snap.ai === "speaking") {
@@ -423,16 +547,19 @@ export default function Companion() {
       const horiz = speed > 1 ? Math.abs(v.x) / speed : 0.5;
       const breathe = (emotion === "sleepy" ? 0.035 : 0.014) * Math.sin(t * (emotion === "sleepy" ? 1.1 : 2.1));
       const hop = Math.sin(m.hop * Math.PI) * 0.12;
-      face.sx = approach(face.sx, 1 + stretch * (horiz - 0.5) * 2 - breathe * 0.6 - impact * 0.08 + hop * 0.4, 12, dt);
-      face.sy = approach(face.sy, 1 + stretch * (0.5 - horiz) * 2 + breathe + impact * 0.06 - hop * 0.3, 12, dt);
+      const puff = face.anger * 0.06 + face.love * 0.03 * Math.sin(t * 7);
+      const droop = face.sad * 0.05;
+      face.sx = approach(face.sx, 1 + stretch * (horiz - 0.5) * 2 - breathe * 0.6 - impact * 0.08 + hop * 0.4 + puff + droop * 0.5, 12, dt);
+      face.sy = approach(face.sy, 1 + stretch * (0.5 - horiz) * 2 + breathe + impact * 0.06 - hop * 0.3 + puff - droop, 12, dt);
       face.tilt = approach(face.tilt, clamp(-v.x / 2600, -0.32, 0.32) + (emotion === "confused" ? 0.18 : 0) + (emotion === "curious" ? Math.sin(t * 0.9) * 0.08 : 0), 6, dt);
 
       // Organic drift on top of the physics so it never sits perfectly still.
       const driftAmp = m.behaviour === "sleep" ? 3 : reduce ? 2 : 6;
       const dx = Math.sin(t * 0.73) * driftAmp + Math.sin(t * 1.91 + 1.3) * driftAmp * 0.4;
-      const dy = Math.cos(t * 0.61) * driftAmp + Math.sin(t * 1.37 + 0.4) * driftAmp * 0.5 - Math.sin(m.hop * Math.PI) * 22;
+      const shake = face.anger > 0.3 && !reduce ? Math.sin(t * 61) * 2.2 * face.anger : 0;
+      const dy = Math.cos(t * 0.61) * driftAmp + Math.sin(t * 1.37 + 0.4) * driftAmp * 0.5 - Math.sin(m.hop * Math.PI) * 22 + face.sad * 6;
       const box = s * 1.7;
-      el.style.transform = `translate3d(${(p.x + dx - box / 2).toFixed(1)}px, ${(p.y + dy - box / 2).toFixed(1)}px, 0)`;
+      el.style.transform = `translate3d(${(p.x + dx + shake - box / 2).toFixed(1)}px, ${(p.y + dy - box / 2).toFixed(1)}px, 0)`;
       el.style.width = el.style.height = `${box}px`;
       if ((m.behaviour === "sleep") !== wasAsleep) { wasAsleep = m.behaviour === "sleep"; companion.setSleeping(wasAsleep); }
       el.dataset.emotion = emotion;
@@ -443,6 +570,8 @@ export default function Companion() {
         lookX: look.x, lookY: look.y, openL: face.open * (emotion === "confused" ? 0.8 : 1), openR: face.open,
         smile: face.smile, eyeScale: face.eye, skew: face.skew, mouth: face.mouth,
         energy: face.energy, bright: face.bright, colors,
+        blush: face.blush, anger: face.anger, sad: face.sad, love: face.love, curve: face.curve, mouthShow: face.show,
+        tear: face.tear, pointDir: face.pointDir, pointAmt: face.pointAmt,
       };
       if (renderer?.ok) { renderer.resize(box, ratio); renderer.draw(lookOut); }
       else {
@@ -469,6 +598,7 @@ export default function Companion() {
 
     return () => {
       cancelAnimationFrame(frame);
+      pointing?.el.classList.remove("sk-companion-pointed");
       companion.setSleeping(false);
       unsub();
       window.removeEventListener("pointermove", onPointer);
@@ -522,6 +652,22 @@ export default function Companion() {
     }
   }, []);
 
+  // Switch modes: it flies to the switch, points at it, and flips it. From other pages it takes you home first.
+  const goMode = useCallback((to: "chat" | "agent") => {
+    setMenu(false);
+    const sw = document.querySelector<HTMLButtonElement>(`[data-companion-target="mode-${to}"]`);
+    if (sw && !sw.disabled) {
+      companion.point(sw, to === "agent" ? "Agent mode: I'll drive a real browser for you." : "Back to chatting!", () => sw.click());
+      return;
+    }
+    if (!sw) {
+      try { if (to === "agent") sessionStorage.setItem("senko.wantAgent", "1"); } catch { /* private mode */ }
+      router.push("/");
+    } else {
+      setBubble({ text: "I'll switch once I'm done with this one.", shown: 0 });
+    }
+  }, [router]);
+
   if (!saved) return null;
   if (saved.dismissed) {
     return (
@@ -544,6 +690,9 @@ export default function Companion() {
       {menu && !asking && (
         <div className="sk-companion-menu" role="menu" aria-label="Companion options" onKeyDown={(e) => { if (e.key === "Escape") setMenu(false); }}>
           <button role="menuitem" type="button" onClick={() => setAsking(true)} autoFocus>Ask me about this page</button>
+          <button role="menuitem" type="button" onClick={() => goMode(mode === "agent" ? "chat" : "agent")}>
+            {mode === "agent" ? "Back to Chat mode" : "Take me to Agent mode"}
+          </button>
           <button role="menuitem" type="button" onClick={() => { update({ pinned: !saved.pinned }); setMenu(false); }}>
             {saved.pinned ? "Roam freely" : "Stay here"}
           </button>

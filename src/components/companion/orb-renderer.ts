@@ -31,6 +31,22 @@ export interface OrbLook {
   energy: number;
   /** Overall brightness (dim while asleep). */
   bright: number;
+  /** 0..1 pink cheeks. */
+  blush: number;
+  /** 0..1 angry eyes (inner corners cut down) and a throbbing anger mark. */
+  anger: number;
+  /** 0..1 sad eyes (outer corners droop). */
+  sad: number;
+  /** 0..1 heart-shaped eyes. */
+  love: number;
+  /** Resting mouth: -1 frown .. 1 smile, and how visible it is. */
+  curve: number;
+  mouthShow: number;
+  /** A tear sliding down (0..1 progress), or below 0 for none. */
+  tear: number;
+  /** The bubble reaches toward something: direction (radians, body frame) and amount 0..1. */
+  pointDir: number;
+  pointAmt: number;
   colors: [number, number, number][];
 }
 
@@ -40,6 +56,7 @@ const FRAG = `
 precision highp float;
 varying vec2 uv;
 uniform float t, wob, tilt, openL, openR, smile, eyeS, skew, mouth, energy, bright, aspect;
+uniform float blush, anger, sadness, love, curve, mouthShow, tear, pointDir, pointAmt;
 uniform vec2 scale, look;
 uniform vec3 cA, cB, cC;
 
@@ -56,6 +73,14 @@ float capsule(vec2 p, float h, float r){ p.y -= clamp(p.y, -h, h); return length
 // Arc ("^") for happy eyes.
 float arc(vec2 p, float r, float w){ p.y += r * 0.55; float d = abs(length(p) - r) - w; return p.y < r * 0.15 ? max(d, -(p.y - r * 0.15)) : d; }
 
+float dot2(vec2 v){ return dot(v, v); }
+// Heart, tip at the origin, about 1 unit tall.
+float heart(vec2 p){
+  p.x = abs(p.x);
+  if (p.y + p.x > 1.0) return sqrt(dot2(p - vec2(0.25, 0.75))) - 0.35355;
+  return sqrt(min(dot2(p - vec2(0.0, 1.0)), dot2(p - 0.5 * max(p.x + p.y, 0.0)))) * sign(p.x - p.y);
+}
+
 vec3 thinFilm(float x){ return 0.5 + 0.5 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + x)); }
 
 void main(){
@@ -67,7 +92,9 @@ void main(){
   float ang = atan(q.y, q.x);
   // A soft, living edge: slow breathing ripples plus impact wobble.
   float edge = 1.0 + 0.018 * sin(ang * 3.0 + t * 1.3) + 0.012 * sin(ang * 5.0 - t * 1.7)
-             + wob * (0.05 * sin(ang * 4.0 + t * 9.0) + 0.03 * sin(ang * 7.0 - t * 11.0));
+             + wob * (0.05 * sin(ang * 4.0 + t * 9.0) + 0.03 * sin(ang * 7.0 - t * 11.0))
+             // A little nub that reaches toward whatever it's pointing at.
+             + pointAmt * 0.26 * pow(max(cos(ang - pointDir), 0.0), 16.0) * (1.0 + 0.08 * sin(t * 7.0));
   float r = length(q) / edge;
 
   // Bloom outside the body, colored by the rim lights.
@@ -103,6 +130,10 @@ void main(){
     // Reflection of the room: a faint arc along the lower edge.
     col += film * smoothstep(0.08, 0.0, abs(r - 0.86)) * smoothstep(-0.2, -0.75, q.y) * 0.22;
 
+    // A soap-bubble window reflection along the upper left.
+    float win = smoothstep(0.035, 0.0, abs(r - 0.82)) * smoothstep(0.35, 0.85, dot(normalize(q), normalize(vec2(-0.75, 0.66))));
+    col += vec3(0.9, 0.95, 1.0) * win * 0.45;
+
     // Eyes.
     vec2 e = q - vec2(look.x * 0.16, 0.06 + look.y * 0.12);
     float es = 0.95 * eyeS;
@@ -110,21 +141,72 @@ void main(){
     vec2 pr = (e - vec2(0.27, -0.06 * skew)) / es;
     float hl = max(0.012, 0.105 * openL), hr = max(0.012, 0.105 * openR);
     float roundL = capsule(pl, hl, 0.074), roundR = capsule(pr, hr, 0.074);
+    // Anger cuts the inner top corners down; sadness lets the outer corners droop.
+    float cutA = mix(2.0, 0.03, anger), cutS = mix(2.0, 0.05, sadness);
+    roundL = max(roundL, pl.y - (cutA - 0.8 * pl.x)); roundR = max(roundR, pr.y - (cutA + 0.8 * pr.x));
+    roundL = max(roundL, pl.y - (cutS + 0.6 * pl.x)); roundR = max(roundR, pr.y - (cutS - 0.6 * pr.x));
     float happyL = arc(pl - vec2(0.0, 0.02), 0.1, 0.03), happyR = arc(pr - vec2(0.0, 0.02), 0.1, 0.03);
     float dl = mix(roundL, happyL, smile), dr = mix(roundR, happyR, smile);
+    float hs = 0.21 * (1.0 + 0.09 * sin(t * 7.0));
+    dl = mix(dl, heart(pl / hs + vec2(0.0, 0.5)) * hs, love);
+    dr = mix(dr, heart(pr / hs + vec2(0.0, 0.5)) * hs, love);
     float d = min(dl, dr);
     float eye = smoothstep(0.012, -0.004, d);
     float eyeGlow = exp(-max(d, 0.0) * 28.0) * 0.6;
     vec3 eyeCol = mix(vec3(1.0), mix(cA, cB, 0.5) * 1.6, 0.12);
+    eyeCol = mix(eyeCol, vec3(1.0, 0.42, 0.66), love * 0.85);
+    eyeCol = mix(eyeCol, vec3(1.0, 0.82, 0.78), anger * 0.4);
     col = mix(col, eyeCol, eye) + mix(cA, cB, 0.5) * eyeGlow * 0.45;
+    float feat = eye;
+
+    // Cheeks: a soft pink glow with tiny blush strokes.
+    vec2 ch = q - vec2(look.x * 0.14, look.y * 0.1);
+    vec2 c1 = (ch - vec2(-0.37, -0.1)) * vec2(1.0, 1.7), c2 = (ch - vec2(0.37, -0.1)) * vec2(1.0, 1.7);
+    float cheek = smoothstep(0.13, 0.0, length(c1)) + smoothstep(0.13, 0.0, length(c2));
+    float strokes = smoothstep(0.32, 0.1, abs(fract((ch.x * 0.8 + ch.y) * 22.0) - 0.5)) * (smoothstep(0.08, 0.03, length(c1)) + smoothstep(0.08, 0.03, length(c2)));
+    float bl = clamp(cheek * 0.7 + strokes * 0.35, 0.0, 1.0) * blush;
+    col = mix(col, vec3(1.0, 0.45, 0.62), bl);
+    feat = max(feat, bl * 0.8);
+
+    // A tear rolling down from the left eye.
+    if (tear >= 0.0) {
+      vec2 tp = q - vec2(-0.38 + look.x * 0.16, -0.02 - tear * 0.5 + look.y * 0.12);
+      float dropD = length(vec2(tp.x, tp.y > 0.0 ? tp.y * 0.5 : tp.y)) - 0.032;
+      float drop = smoothstep(0.008, -0.004, dropD) * (1.0 - smoothstep(0.7, 1.0, tear));
+      col = mix(col, vec3(0.72, 0.88, 1.0), drop * 0.9);
+      feat = max(feat, drop);
+    }
+
+    // The anger mark: four little arcs throbbing on the upper right of the body.
+    if (anger > 0.01) {
+      vec2 am = (q - vec2(0.46, 0.46)) / (1.0 + 0.12 * sin(t * 10.0));
+      vec2 aq = abs(am);
+      float ring = abs(length(aq - vec2(0.085)) - 0.055) - 0.012;
+      ring = max(ring, max(aq.x, aq.y) - 0.085);
+      float mark = smoothstep(0.008, -0.004, ring) * anger;
+      col = mix(col, vec3(1.0, 0.28, 0.3), mark);
+      feat = max(feat, mark);
+    }
 
     // Mouth: a small glowing oval that opens with the voice.
     vec2 mp = (q - vec2(look.x * 0.12, -0.24 + look.y * 0.08)) / vec2(0.075 + mouth * 0.04, 0.012 + mouth * 0.07);
     float m = smoothstep(1.05, 0.85, length(mp)) * step(0.02, mouth);
     col = mix(col, vec3(1.0, 0.92, 0.95), m * 0.9);
+    feat = max(feat, m * 0.9);
 
+    // Resting mouth: a small curve that smiles, frowns, or wobbles when sad.
+    vec2 mq = q - vec2(look.x * 0.12, -0.25 + look.y * 0.08);
+    float mw = 0.08;
+    float mx = clamp(mq.x, -mw, mw);
+    float my = curve * 0.055 * ((mx * mx) / (mw * mw) - 0.4) + sadness * 0.008 * sin(mx * 70.0 + t * 3.0);
+    float dm = length(vec2(mq.x - mx, mq.y - my)) - 0.013;
+    float ml = smoothstep(0.008, -0.004, dm) * mouthShow * (1.0 - step(0.02, mouth));
+    col = mix(col, vec3(1.0, 0.93, 0.96), ml * 0.9);
+    feat = max(feat, ml * 0.9);
+
+    // Like a bubble, the middle is the clearest part; the face stays solid.
     float a = smoothstep(1.0, 0.985, r);
-    alpha = max(alpha, a * (0.82 + fres * 0.18));
+    alpha = max(alpha, max(a * (0.66 + fres * 0.34), feat * a));
   }
   col *= bright;
   gl_FragColor = vec4(col * alpha + col * (1.0 - alpha) * 0.0, alpha);
@@ -160,7 +242,8 @@ export class OrbRenderer {
     const loc = gl.getAttribLocation(prog, "p");
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    for (const name of ["t", "wob", "tilt", "openL", "openR", "smile", "eyeS", "skew", "mouth", "energy", "bright", "aspect", "scale", "look", "cA", "cB", "cC"]) {
+    for (const name of ["t", "wob", "tilt", "openL", "openR", "smile", "eyeS", "skew", "mouth", "energy", "bright", "aspect", "scale", "look", "cA", "cB", "cC",
+      "blush", "anger", "sadness", "love", "curve", "mouthShow", "tear", "pointDir", "pointAmt"]) {
       this.u[name] = gl.getUniformLocation(prog, name);
     }
     gl.enable(gl.BLEND);
@@ -184,6 +267,8 @@ export class OrbRenderer {
     f("t", o.time); f("wob", o.wobble); f("tilt", o.tilt);
     f("openL", o.openL); f("openR", o.openR); f("smile", o.smile); f("eyeS", o.eyeScale); f("skew", o.skew);
     f("mouth", o.mouth); f("energy", o.energy); f("bright", o.bright); f("aspect", 1);
+    f("blush", o.blush); f("anger", o.anger); f("sadness", o.sad); f("love", o.love);
+    f("curve", o.curve); f("mouthShow", o.mouthShow); f("tear", o.tear); f("pointDir", o.pointDir); f("pointAmt", o.pointAmt);
     gl.uniform2f(this.u.scale, o.sx, o.sy);
     gl.uniform2f(this.u.look, o.lookX, o.lookY);
     gl.uniform3fv(this.u.cA, o.colors[0]); gl.uniform3fv(this.u.cB, o.colors[1]); gl.uniform3fv(this.u.cC, o.colors[2]);

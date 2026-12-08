@@ -5,7 +5,13 @@
  */
 
 export type AiState = "idle" | "listening" | "thinking" | "speaking" | "voice" | "error";
-export type Emotion = "calm" | "curious" | "happy" | "confused" | "thinking" | "listening" | "speaking" | "surprised" | "sleepy";
+export type Emotion =
+  | "calm" | "curious" | "happy" | "confused" | "thinking" | "listening" | "speaking" | "surprised" | "sleepy"
+  | "blush" | "mad" | "sad" | "love" | "excited";
+export type AiMode = "chat" | "agent";
+/** What the AI is busy with, so the room can show it: the words it's chewing on and how. */
+export type TopicKind = "thinking" | "search" | "browse" | "image" | "code";
+export interface Topic { words: string[]; kind: TopicKind }
 
 export interface CompanionSnapshot {
   ai: AiState;
@@ -15,9 +21,13 @@ export interface CompanionSnapshot {
   level: number;
   /** Bumped on every pulse so listeners can react to one-off moments. */
   pulse: { kind: PulseKind; at: number; rect?: Rect } | null;
+  mode: AiMode;
+  topic: Topic | null;
+  /** Something the companion should point at right now. */
+  point: { el: Element; say?: string; then?: () => void; at: number } | null;
 }
 
-export type PulseKind = "message" | "done" | "error" | "typing" | "navigate" | "click" | "notice";
+export type PulseKind = "message" | "done" | "error" | "typing" | "navigate" | "click" | "notice" | "images";
 export interface Rect { x: number; y: number; width: number; height: number }
 
 /** The light each emotion casts on the interface: [left light, right light, accent]. */
@@ -34,6 +44,11 @@ export const PALETTES: Record<Emotion | AiState, [string, string, string]> = {
   surprised: ["#4dfff0", "#ff6fd8", "#4d7dff"],
   sleepy: ["#3a3f9e", "#25306e", "#5a4bb0"],
   error: ["#ff5d6c", "#9a6bff", "#ff7a45"],
+  blush: ["#ff8fb8", "#ff6f91", "#c98bff"],
+  mad: ["#ff4b3e", "#ff7a1a", "#b0233a"],
+  sad: ["#5b7bd6", "#3c4f9e", "#7a86c9"],
+  love: ["#ff5fa2", "#ff8fc7", "#c46bff"],
+  excited: ["#ffd23d", "#ff5d9e", "#38d6ff"],
 };
 
 /** "cheerful", "a bit puzzled", "sleepy" -> the closest emotion the companion can show. */
@@ -41,7 +56,12 @@ export function moodToEmotion(mood: string | undefined | null): Emotion {
   const m = (mood || "").toLowerCase();
   if (!m) return "calm";
   if (/sleep|tired|drows|yawn|exhaust/.test(m)) return "sleepy";
-  if (/confus|puzzl|unsure|uncertain|hmm|perplex|lost|sorry|sad|worr|anx|frustrat|annoy|upset/.test(m)) return "confused";
+  if (/blush|shy|embarrass|fluster|bashful|sheepish|flatter/.test(m)) return "blush";
+  if (/mad|angry|anger|annoy|frustrat|grump|irritat|furious|huff|pout|indignant/.test(m)) return "mad";
+  if (/sad|sorry|disappoint|lonely|hurt|gloom|down|melanchol|regret|upset|cry/.test(m)) return "sad";
+  if (/love|ador|affection|heart|smitten|sweet|tender|fond/.test(m)) return "love";
+  if (/excit|hype|thrill|ecstatic|pumped|yay|stoked|giddy|energetic/.test(m)) return "excited";
+  if (/confus|puzzl|unsure|uncertain|hmm|perplex|lost|worr|anx/.test(m)) return "confused";
   if (/surpris|shock|amaz|wow|astonish|startl/.test(m)) return "surprised";
   if (/curious|interest|intrigu|wonder|explor|eager/.test(m)) return "curious";
   if (/think|focus|ponder|thought|concentrat|analy|serious|determin/.test(m)) return "thinking";
@@ -50,14 +70,15 @@ export function moodToEmotion(mood: string | undefined | null): Emotion {
   return "calm";
 }
 
-let snap: CompanionSnapshot = { ai: "idle", mood: "calm", level: 0, pulse: null };
+let snap: CompanionSnapshot = { ai: "idle", mood: "calm", level: 0, pulse: null, mode: "chat", topic: null, point: null };
 /** The companion is asleep: the room dims with it. */
 let sleeping = false;
 const listeners = new Set<(s: CompanionSnapshot) => void>();
 
 function set(patch: Partial<CompanionSnapshot>) {
   const next = { ...snap, ...patch };
-  if (next.ai === snap.ai && next.mood === snap.mood && next.level === snap.level && next.pulse === snap.pulse) return;
+  if (next.ai === snap.ai && next.mood === snap.mood && next.level === snap.level && next.pulse === snap.pulse
+    && next.mode === snap.mode && next.topic === snap.topic && next.point === snap.point) return;
   snap = next;
   paint();
   for (const fn of listeners) fn(snap);
@@ -71,6 +92,7 @@ function paint() {
   const [a, b, c] = PALETTES[key];
   root.dataset.aiState = snap.ai;
   root.dataset.aiMood = snap.mood;
+  root.dataset.aiMode = snap.mode;
   root.style.setProperty("--sk-aura-a", a);
   root.style.setProperty("--sk-aura-b", b);
   root.style.setProperty("--sk-aura-c", c);
@@ -95,6 +117,21 @@ export const companion = {
     paint();
     for (const fn of listeners) fn(snap);
   },
+  setMode(mode: AiMode) { set({ mode }); },
+  /** What the AI is reading, searching or thinking about. Pass "" to clear. */
+  setTopic(text: string, kind: TopicKind = "thinking") {
+    const words = keywords(text);
+    const cur = snap.topic;
+    if (!words.length) { if (cur) set({ topic: null }); return; }
+    if (cur && cur.kind === kind && cur.words.join(" ") === words.join(" ")) return;
+    set({ topic: { words, kind } });
+  },
+  /** Ask the companion to point at something (and optionally say a line, then do something). */
+  point(el: Element | null, say?: string, then?: () => void) {
+    if (!el) return;
+    set({ point: { el, say, then, at: performance.now() } });
+  },
+  clearPoint() { if (snap.point) set({ point: null }); },
   setLevel(level: number) { set({ level: Math.max(0, Math.min(1, level)) }); },
   pulse(kind: PulseKind, rect?: Rect) { set({ pulse: { kind, at: performance.now(), rect } }); },
   /** The user is typing: listen for a moment, then go back to whatever the AI is doing. */
@@ -110,6 +147,21 @@ export const companion = {
 };
 
 if (typeof window !== "undefined") queueMicrotask(paint);
+
+const STOP = new Set("about above after again also and any are because been before being below between both but can could did does doing down during each few for from further had has have having her here hers him his how into its itself just let like make more most much must not now off once only other our ours out over own please same she should show some such than that the their them then there these they this those through too under until very was were what when where which while who whom why will with would you your yours tell give find look search open want need help get got could using use show me".split(" "));
+/** The few words that carry a request: hosts, names and long words, no filler. */
+function keywords(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of (text || "").slice(0, 600).split(/[\s,;:!?()"“”'‘’[\]{}<>|]+/)) {
+    let w = raw.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/.]+$/, "");
+    if (/^[\w-]+\.[a-z]{2,}/i.test(w)) w = w.split("/")[0];
+    else w = w.replace(/[^\p{L}\p{N}#+-]/gu, "");
+    if (w.length < 3 || STOP.has(w.toLowerCase()) || /^\d+$/.test(w)) continue;
+    if (!out.some((o) => o.toLowerCase() === w.toLowerCase())) out.push(w.length > 18 ? w.slice(0, 18) : w);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 
 // ── Voice: follow how loud the playing audio is ─────────────────────────────────────────────
 
