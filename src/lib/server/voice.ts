@@ -160,7 +160,13 @@ async function errorText(res: Response): Promise<string> {
 /** Senko's own model. Contract: voice/senko/README.md. */
 export const customEngine: VoiceEngine = {
   id: "custom",
-  available: () => !!process.env.SENKO_VOICE_URL?.trim(),
+  // A localhost voice server only exists on the machine that runs it: a hosted deploy skips it.
+  available: () => {
+    const url = process.env.SENKO_VOICE_URL?.trim();
+    if (!url) return false;
+    const hosted = !!(process.env.VERCEL || process.env.WASMER_APP_ID || process.env.RENDER);
+    return !(hosted && /^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(url));
+  },
   async synthesize({ text, emotion, personality, signal, durationSeconds, plan }) {
     const url = process.env.SENKO_VOICE_URL!.trim();
     const token = process.env.SENKO_VOICE_TOKEN || process.env.SENKO_VOICE_KEY;

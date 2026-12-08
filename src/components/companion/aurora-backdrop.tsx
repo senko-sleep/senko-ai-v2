@@ -233,6 +233,13 @@ export default function AuroraBackdrop() {
         { x: cx + 0.2 + Math.cos(t * 0.19) * 0.05 + (pointer.x - 0.5) * 0.06, y: cy + 0.04 + Math.sin(t * 0.23) * 0.04, r: 0.36, c: colors[1], a: 0.2 * roomDim },
         { x: 0.5 + Math.sin(t * 0.07) * 0.35, y: 0.12 + Math.cos(t * 0.09) * 0.08, r: 0.45, c: colors[2], a: 0.1 * roomDim },
       ];
+      // Agent mode's browser window gets the room's light too, so it sits in the room rather than on top.
+      const win = document.querySelector<HTMLElement>(".sk-browser-panel")?.getBoundingClientRect();
+      if (win && win.width > 120 && win.height > 120) {
+        const working = companion.get().ai !== "idle";
+        lights.push({ x: (win.left + win.width * 0.5) / innerWidth, y: (win.top + win.height * (0.45 + Math.sin(t * 0.3) * 0.05)) / innerHeight, r: Math.max(win.width, win.height) / Math.max(innerWidth, innerHeight) * 0.75, c: colors[1], a: (working ? 0.2 : 0.12) * roomDim });
+        lights.push({ x: (win.left + win.width * (0.25 + Math.sin(t * 0.17) * 0.1)) / innerWidth, y: (win.bottom - win.height * 0.15) / innerHeight, r: 0.28, c: colors[2], a: (working ? 0.14 : 0.08) * roomDim });
+      }
       for (const gl of glows.values()) {
         lights.push({ x: gl.x, y: gl.y, r: Math.min(0.55, gl.r * 1.5 + 0.08), c: gl.c, a: 0.34 * gl.a });
       }
