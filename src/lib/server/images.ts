@@ -992,7 +992,8 @@ export function detectImageIntentQuery(userMessage: string): string | undefined 
     /\b(?:images?|pics?|pictures?|photos?|wallpapers?|fan\s*art|artworks?|illustrations?|gifs?|gallery|galleries|pfps?|renders?)\s+(?:of|for|from|featuring|with|about)\s+([^\n?!.]+)/i
   );
   if (m1?.[1]) {
-    const q = cleanExtractedSubject(m1[1]);
+    const { subject, solo } = cleanImageSubject(m1[1]);
+    const q = subject && solo ? `${subject} solo` : subject || cleanExtractedSubject(m1[1]);
     if (q) return q;
   }
 
@@ -1063,6 +1064,52 @@ function cleanExtractedSubject(input: string): string {
  * "about 20 of em", "hm 20 of them not just 4", "show me 15 gifs".
  * Ignores non-count numbers like "rule 34", "18+", "4k", "3d", and "not just 4".
  */
+/** Layout and politeness words that describe how to show the images, not what to search for. */
+const LAYOUT_FILLER = /\s+(?:(?:please|pls|plz|and)\s+)?(?:(?:make|put|arrange|lay|show|do|give)\b.*|in\s+(?:a|an|some|one|the)?\s*(?:grid|collage|row|column|carousel|gallery|layout|table|mosaic)s?\b.*|as\s+(?:a|an)\s+(?:grid|collage|gallery)\b.*|please\b.*|pls\b.*|plz\b.*)$/i;
+
+/** "only anya forger please make 5 of them in some grid" -> { subject: "anya forger", solo: true }. */
+export function cleanImageSubject(phrase: string): { subject: string; solo: boolean } {
+  let t = cleanExtractedSubject(phrase).replace(LAYOUT_FILLER, "").trim();
+  const solo = /^(?:only|just)\s+/i.test(t) || /\s+(?:only|alone|by\s+(?:her|him|them)self)$/i.test(t);
+  t = t.replace(/^(?:only|just)\s+/i, "").replace(/\s+(?:only|alone|by\s+(?:her|him|them)self|too|as\s+well)$/i, "")
+    .replace(/^(?:of|for|from|about|with)\s+/i, "").replace(/[?!.,;:]+$/g, "").replace(/\s+/g, " ").trim();
+  return { subject: t, solo };
+}
+
+/** "3 of vegeta", "and 4 for becky": a count that leads a set. */
+const countBeforeSubject = (part: string) => {
+  const m = /^\s*(?:about\s+|around\s+)?([1-9]\d?)\s+(?:more\s+)?(?:of|for)\b/i.exec(part);
+  return m ? Math.min(40, Number(m[1])) : undefined;
+};
+
+export interface ImageGroup { label: string; query: string; count?: number }
+
+/**
+ * Separate sets in one message: "5 images of Anya, then 5 of Becky", "pics of goku and also 3 of vegeta".
+ * Returns two or more groups (each searched and laid out on its own), or undefined for a single subject.
+ */
+export function parseImageGroups(userMessage: string): ImageGroup[] | undefined {
+  const raw = userMessage.trim().replace(/\s+/g, " ");
+  if (!raw || raw.length > 400 || !detectImageIntentQuery(raw)) return undefined;
+  const parts = raw.split(/\s*(?:[;\n]|,?\s+(?:and\s+)?then\s+|,?\s+and\s+also\s+|,?\s+also\s+|,?\s+plus\s+|,?\s+and\s+(?=(?:make|give|get|show|find|send|do|grab|pull)\b)|,?\s+and\s+(?=\d{1,2}\s+(?:more\s+)?(?:of|for|images?|pics?|pictures?|photos?)\b))\s*/i).filter(Boolean);
+  if (parts.length < 2) return undefined;
+  const groups: ImageGroup[] = [];
+  for (const part of parts) {
+    // "then sasuke": a short bare name continues the same request.
+    const subjectPhrase = /\b(?:of|for|featuring|with)\s+(?!them\b|em\b|those\b|these\b)(.+)$/i.exec(part)?.[1]
+      ?? (groups.length && part.split(" ").length <= 4 && !/\b(?:make|give|show|send|find|get|grid|collage)\b/i.test(part)
+        && !/^(?:explain|tell|describe|write|say|what|why|how|who|when|where|which|is|are|do|does|can|could|summari[sz]e|compare|list)\b/i.test(part) ? part : undefined);
+    if (!subjectPhrase) continue;
+    const { subject, solo } = cleanImageSubject(subjectPhrase);
+    if (!subject || subject.split(" ").length > 8 || /^(?:them|em|those|these|her|him|it)$/i.test(subject)) continue;
+    groups.push({ label: subject.replace(/\b\p{L}/gu, c => c.toUpperCase()), query: solo ? `${subject} solo` : subject, count: extractRequestedImageCount(part) ?? countBeforeSubject(part) });
+  }
+  if (groups.length < 2) return undefined;
+  // "5 of anya then becky": a set without its own count gets the one that was given.
+  const shared = groups.find(g => g.count)?.count;
+  return groups.slice(0, 4).map(g => ({ ...g, count: g.count ?? shared }));
+}
+
 export function extractRequestedImageCount(userMessage: string): number | undefined {
   const cleaned = userMessage
     .replace(/\b(?:rule\s*34|r34|r-?18|18\+|4k|8k|2d|3d)\b/gi, " ")

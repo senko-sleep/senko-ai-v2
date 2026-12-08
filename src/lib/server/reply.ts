@@ -10,11 +10,11 @@ import { sessions } from "@/lib/agent/sessions";
 import { addMessage, getMessages, maybeTitle, saveImage, toLlmHistory, type MessageMeta, type StoredMessage } from "./chats";
 import { newId } from "./db";
 import { absorbMemories, chatSystemPrompt, stripMemoryTags, takeStatusTag } from "./persona";
-import { ADULT_IMAGE_QUERY, detectCollageRequest, detectImageFollowUp, detectImageIntentQuery, extractImagesTag, extractRequestedImageCount, searchMultiEngineImages, type ScrapedImage } from "./images";
+import { ADULT_IMAGE_QUERY, detectCollageRequest, detectImageFollowUp, detectImageIntentQuery, extractImagesTag, extractRequestedImageCount, parseImageGroups, searchMultiEngineImages, type ImageGroup, type ScrapedImage } from "./images";
 import { gatherLiveGroundingNote, gatherEntityGroundingNote, extractEntityQuery } from "./grounding";
 import { sanitizeYouTubeInReply, verifyYouTubeVideo } from "./youtube";
 import { deduplicateVisualImages, onlyReachableImages, verifyGalleryImages } from "./gallery-images";
-import { buildFallbackImageLayout, countChatLayoutImages, hasChatLayoutImages, injectFallbackChatLayout, splitChatLayouts } from "@/lib/chat-layout";
+import { buildFallbackImageLayout, countChatLayoutImages, hasChatLayoutImages, injectFallbackChatLayout, splitChatLayouts, type ChatLayoutNode } from "@/lib/chat-layout";
 import { canonicalImageKey } from "@/lib/image-selection";
 import { lastSubject, resolveSubject } from "./subject-context";
 import { checkAdultImageRequest } from "./adult-guard";
@@ -432,9 +432,34 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
     }
   }
   let imagesJob: Promise<ScrapedImage[]> | null = null;
-  if (imageQuery) {
-    imagesJob = scrapeForChat(imageQuery, o.signal, imageSafe, { ...imageSelection, minDesired: requestedImageCount }).then((images) => {
-      if (images.length) o.onImages?.({ query: imageQuery, images: images.slice(0, STORED_IMAGES) });
+  // "5 of Anya, then 5 of Becky": each set is searched on its own and laid out in its own section.
+  const imageGroups: ImageGroup[] | undefined = imageQuery && !imageBlocked && !ADULT_IMAGE_QUERY.test(o.content) ? parseImageGroups(o.content) : undefined;
+  let groupSlices: { group: ImageGroup; start: number; length: number }[] = [];
+  if (imageQuery && imageGroups) {
+    const groupQuery = imageGroups.map((g) => g.label).join(" and ");
+    imageQuery = groupQuery;
+    imagesJob = Promise.all(imageGroups.map((g, i) => scrapeForChat(g.query, o.signal, imageSafe, { ...imageSelection, seed: `${assistantMessageId}:${i}`, minDesired: g.count ?? 4 }).catch(() => [] as ScrapedImage[])))
+      .then((sets) => {
+        const seen = new Set<string>();
+        const all: ScrapedImage[] = [];
+        groupSlices = sets.map((set, i) => {
+          const start = all.length;
+          for (const img of set) {
+            if (seen.has(img.url)) continue;
+            seen.add(img.url);
+            // Name the set in the alt text so each section's slots match its own pictures.
+            all.push({ ...img, alt: `${imageGroups[i].label}${img.alt ? ` - ${img.alt}` : ""}` });
+          }
+          return { group: imageGroups[i], start, length: all.length - start };
+        });
+        const stored = all.slice(0, STORED_IMAGES);
+        if (stored.length) o.onImages?.({ query: groupQuery, images: stored });
+        return stored;
+      });
+  } else if (imageQuery) {
+    const query = imageQuery;
+    imagesJob = scrapeForChat(query, o.signal, imageSafe, { ...imageSelection, minDesired: requestedImageCount }).then((images) => {
+      if (images.length) o.onImages?.({ query, images: images.slice(0, STORED_IMAGES) });
       return images;
     });
   }
@@ -459,7 +484,12 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
     if (imageBlocked) {
       pageNote = [pageNote, `IMAGE REQUEST NOT FULFILLED: ${imageBlocked} Tell the user this in one short sentence, without lecturing, and offer something close that is fine.`].filter(Boolean).join("\n\n");
     }
-    if (imageQuery) {
+    if (imageQuery && imageGroups) {
+      pageNote = [
+        pageNote,
+        `IMAGE RESULTS: the user asked for separate image sets: ${imageGroups.map((g) => `${g.label}${g.count ? ` (${g.count} images)` : ""}`).join("; ")}. The app searches each set separately and lays them out itself in labeled sections with exactly the requested number of images. Write only a short, friendly reply (one to three sentences) about the subjects. Do NOT write any chat-layout block, image nodes, headings or captions, and don't describe pictures you can't see.`,
+      ].filter(Boolean).join("\n\n");
+    } else if (imageQuery) {
       const countGuidance = requestedImageCount
         ? `The user explicitly requested ${requestedImageCount} images. Emit ALL ${requestedImageCount} image nodes using zero-based indexes 0 through ${requestedImageCount - 1} in a responsive multi-column grid (columns: ${requestedImageCount >= 9 ? 3 : 2}, gap: 10, aspect: "natural"). Do NOT cap at 4, do NOT claim the fetcher caps at 4, and do NOT tell the user to ask for another batch.`
         : `The fetcher returns a large pool (not capped at 4): use available image indexes 0 through 11 (or up to 24 when the user wants a larger set). Never claim the fetcher caps at 4.`;
@@ -594,7 +624,14 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
       }
       if (text) o.onMiniAgentStep?.({ id: WRITE_STEP, label: "Wrote the reply", status: "done", detail: opened.providerLabel ? `${opened.providerLabel} · ${opened.model}` : undefined });
     }
-    if (imageQuery && !hasChatLayoutImages(splitChatLayouts(text))) {
+    if (imageQuery && imageGroups) {
+      // The model only writes the words; every set gets its own heading and exactly its count.
+      const fetched = imagesJob ? await imagesJob.catch(() => [] as ScrapedImage[]) : [];
+      text = injectFallbackChatLayout(proseOf(text), buildImageGroupsLayout(groupSlices, fetched.length));
+      o.onPreview?.(text);
+      o.onMiniAgentStep?.({ id: WRITE_STEP + 1, label: "Arranged the image sets", status: "done",
+        detail: groupSlices.map((g) => `${g.group.label}: ${Math.min(g.length, g.group.count ?? 4)}${g.group.count && g.length < g.group.count ? ` of ${g.group.count} found` : ""}`).join(", ") });
+    } else if (imageQuery && !hasChatLayoutImages(splitChatLayouts(text))) {
       const correction = `The image-search reply is missing its visual composition. Rewrite it to follow the user's complete request, with at least one valid \u0060\u0060\u0060chat-layout JSON block containing relevant image nodes. Choose a fresh arrangement and concise subject-only imageQuery fallbacks from the user's request. Preserve useful facts and text from the draft.\n\nDRAFT:\n${text}`;
       o.onMiniAgentStep?.({ id: WRITE_STEP + 1, label: "Designing the image layout", status: "running" });
       let composed = "";
@@ -624,11 +661,11 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
     }
     // If the user explicitly asked for N images (e.g. "20 of them") and the model still under-delivered,
     // replace the short layout with a full responsive grid using the actual fetched results.
-    if (imageQuery && requestedImageCount && requestedImageCount > 4) {
+    if (imageQuery && !imageGroups && requestedImageCount) {
       const emitted = countChatLayoutImages(splitChatLayouts(text));
       const fetched = imagesJob ? await imagesJob.catch(() => []) : [];
       const achievable = Math.min(requestedImageCount, fetched.length);
-      if (achievable > emitted && emitted < Math.ceil(achievable * 0.7)) {
+      if (achievable > emitted) {
         const fullGrid = buildFallbackImageLayout(imageQuery, fetched, achievable);
         const proseOnly = splitChatLayouts(text)
           .filter((s): s is { kind: "prose"; text: string } => s.kind === "prose")
@@ -831,6 +868,37 @@ export async function reply(opts: ReplyOptions): Promise<StoredMessage> {
   meta.thinking = trace.meta();
   await addMessage(o.chatId, "assistant", clean, [], meta, assistantMessageId, userMessageId);
   return { id: assistantMessageId, role: "assistant", content: clean, imageIds: [], meta, createdAt: new Date().toISOString() };
+}
+
+/** The words of a reply without its chat-layout blocks. */
+function proseOf(text: string): string {
+  return splitChatLayouts(text)
+    .filter((seg): seg is { kind: "prose"; text: string } => seg.kind === "prose")
+    .map((seg) => seg.text.trim())
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** One labeled section per requested set, each with exactly its requested count (or all that were found). */
+export function buildImageGroupsLayout(slices: { group: ImageGroup; start: number; length: number }[], total: number): ChatLayoutNode {
+  return {
+    type: "column",
+    gap: 16,
+    children: slices.map(({ group, start, length }) => {
+      const want = group.count ?? 4;
+      const shown = Math.min(want, length);
+      const images: ChatLayoutNode[] = Array.from({ length: shown }, (_, i) => ({ type: "image", image: start + i, imageQuery: group.label, alt: group.label, aspect: "natural" }));
+      const note = shown < want ? ` (found ${shown} of ${want})` : "";
+      return {
+        type: "column",
+        gap: 8,
+        children: [
+          { type: "text", text: `**${group.label}**${note}` },
+          ...(images.length && start + shown <= total ? [{ type: "grid" as const, columns: shown >= 9 ? 3 : shown === 1 ? 1 : shown <= 4 ? 2 : 3, gap: 10, children: images }] : [{ type: "text" as const, text: `I couldn't find pictures of ${group.label} right now.` }]),
+        ],
+      };
+    }),
+  };
 }
 
 const VOICE_TAG = /\[\[\s*voice\s*\]\]/i;
